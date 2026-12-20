@@ -33,6 +33,10 @@ public final class FileBlobStore: BlobStoring {
         let name = Digest.hex(of: data, domain: "blob") + "." + ext
         let url = directory.appendingPathComponent(name)
         if !fileManager.fileExists(atPath: url.path) {
+            // The folder can disappear under a running app: set aside with a
+            // quarantined index, or removed by the user. Without this every
+            // later copy would fail until the next launch.
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
         }
         return name

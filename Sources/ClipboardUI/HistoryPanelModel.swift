@@ -25,11 +25,22 @@ final class HistoryPanelModel: ObservableObject {
     @Published private(set) var visibleItems: [ClipboardItem] = []
     @Published private(set) var selectedIndex = 0
 
+    /// The moment the rows' age labels ("now", "4m") are measured against.
+    ///
+    /// It is part of the model, not read from the clock while a row draws:
+    /// SwiftUI only redraws a row whose inputs changed, so a label computed
+    /// from the clock stays at whatever it said when the row was last drawn,
+    /// however often the popup is opened since.
+    @Published private(set) var referenceDate: Date
+
     private let store: HistoryStore
+    private let clock: () -> Date
     private var cancellable: AnyCancellable?
 
-    init(store: HistoryStore) {
+    init(store: HistoryStore, clock: @escaping () -> Date = Date.init) {
         self.store = store
+        self.clock = clock
+        self.referenceDate = clock()
         refresh(resettingSelection: true)
         cancellable = store.$items
             .dropFirst()
@@ -57,6 +68,7 @@ final class HistoryPanelModel: ObservableObject {
         // Following the selected item rather than its row number keeps the
         // highlight put when a new copy arrives while the popup is open.
         let previousSelectionID = resettingSelection ? nil : selectedItem?.id
+        referenceDate = clock()
         visibleItems = HistoryFilter.apply(query, to: store.items)
         if let previousSelectionID,
            let index = visibleItems.firstIndex(where: { $0.id == previousSelectionID }) {

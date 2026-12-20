@@ -283,6 +283,47 @@ struct HistoryStoreTests {
         #expect(!store.items.contains { $0.id == oldestId })
     }
 
+    @Test("a new copy is kept when pinned items already fill the history")
+    func newCopyKeptWhenEverySlotIsPinned() throws {
+        let clock = makeSequentialClock()
+        let (store, blobs, _) = makeStore(maxItems: 5, clock: clock)
+        for i in 1...5 {
+            let item = try #require(store.insert(textContent("pinned\(i)")))
+            store.togglePin(item.id)
+        }
+
+        let fresh = try #require(store.insert(textContent("fresh")))
+
+        // The newest copy is what is on the clipboard: it must be findable.
+        #expect(store.items.first?.id == fresh.id)
+        #expect(try store.content(for: fresh) == .text("fresh"))
+        #expect(store.pinnedCount == 5)
+
+        // The next copy takes its place instead of growing the list further.
+        store.insert(textContent("fresher"))
+        #expect(store.items.map(\.previewText).first == "fresher")
+        #expect(!store.items.contains { $0.id == fresh.id })
+        #expect(store.items.count == 6)
+        #expect(store.pinnedCount == 5)
+        #expect(blobs.names.count == 6)
+    }
+
+    @Test("lowering the capacity never evicts the newest item")
+    func loweringCapacityKeepsNewest() throws {
+        let clock = makeSequentialClock()
+        let (store, _, _) = makeStore(maxItems: 10, clock: clock)
+        for i in 1...9 {
+            let item = try #require(store.insert(textContent("pinned\(i)")))
+            store.togglePin(item.id)
+        }
+        let newest = try #require(store.insert(textContent("newest")))
+
+        store.maxItems = 5
+
+        #expect(store.items.first?.id == newest.id)
+        #expect(store.pinnedCount == 9)
+    }
+
     // MARK: - Delete / clear
 
     @Test("delete removes only the specified item")

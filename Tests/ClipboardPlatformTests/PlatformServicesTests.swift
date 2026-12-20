@@ -174,6 +174,113 @@ struct PasterTests {
         #expect(reports == 1)
     }
 
+    // MARK: - Staying in step with the monitor
+
+    @Test("A copy the monitor has not seen yet is recorded before a delivery overwrites it")
+    func pendingCopyIsRecordedBeforeDelivery() {
+        let (native, pasteboard, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var recorded: [ClipboardContent] = []
+        let monitor = ClipboardMonitor(source: pasteboard) { recorded.append($0) }
+        paster.attach(monitor)
+
+        // The user copies, then picks an older row before the monitor ticks.
+        native.clearContents()
+        native.setString("fresh copy", forType: .string)
+        paster.deliver(.text("older row"), plainTextOnly: false, autoPaste: false, completion: nil)
+
+        #expect(recorded == [.text("fresh copy")])
+        #expect(native.string(forType: .string) == "older row")
+
+        // Our own write is not mistaken for a new copy on the next tick.
+        monitor.poll()
+        #expect(recorded == [.text("fresh copy")])
+    }
+
+    @Test("A pending copy is also recorded before an emoji is delivered")
+    func pendingCopyIsRecordedBeforeTextDelivery() {
+        let (native, pasteboard, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var recorded: [ClipboardContent] = []
+        let monitor = ClipboardMonitor(source: pasteboard) { recorded.append($0) }
+        paster.attach(monitor)
+
+        native.clearContents()
+        native.setString("fresh copy", forType: .string)
+        paster.deliverText("🎉", autoPaste: false, completion: nil)
+        monitor.poll()
+
+        #expect(recorded == [.text("fresh copy")])
+        #expect(native.string(forType: .string) == "🎉")
+    }
+
+    // MARK: - Paste as plain text
+
+    @Test("Pasting as plain text goes by what is on the pasteboard and strips its formatting")
+    func plainPasteUsesThePasteboard() throws {
+        let (native, pasteboard, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var recorded: [ClipboardContent] = []
+        let monitor = ClipboardMonitor(source: pasteboard) { recorded.append($0) }
+        paster.attach(monitor)
+        let attributed = NSAttributedString(string: "On the clipboard")
+        let rtf = try #require(
+            attributed.rtf(
+                from: NSRange(location: 0, length: attributed.length), documentAttributes: [:]
+            )
+        )
+        native.clearContents()
+        native.setData(rtf, forType: .rtf)
+        native.setString("On the clipboard", forType: .string)
+        var outcome: PasteOutcome?
+
+        let delivered = paster.deliverPasteboardAsPlainText(autoPaste: false) { outcome = $0 }
+        monitor.poll()
+
+        #expect(delivered)
+        #expect(outcome == .copiedOnly(.autoPasteOff))
+        #expect(native.data(forType: .rtf) == nil)
+        #expect(native.string(forType: .string) == "On the clipboard")
+        // Recorded once, with its formatting, from before the rewrite.
+        #expect(recorded == [.richText(rtf: rtf, plain: "On the clipboard")])
+    }
+
+    @Test("Pasting a concealed copy as plain text keeps it out of the history")
+    func plainPasteKeepsSecretsUnrecorded() {
+        let (native, pasteboard, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var recorded: [ClipboardContent] = []
+        let monitor = ClipboardMonitor(source: pasteboard) { recorded.append($0) }
+        paster.attach(monitor)
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        native.clearContents()
+        native.setString("hunter2", forType: .string)
+        native.setString("", forType: concealed)
+
+        let delivered = paster.deliverPasteboardAsPlainText(autoPaste: false, completion: nil)
+        monitor.poll()
+
+        #expect(delivered)
+        #expect(native.string(forType: .string) == "hunter2")
+        #expect(native.types?.contains(concealed) == true)
+        #expect(recorded.isEmpty)
+    }
+
+    @Test("Pasting as plain text with an empty pasteboard changes nothing and says so")
+    func plainPasteReportsEmptyPasteboard() {
+        let (native, _, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var completions = 0
+        var writes = 0
+        paster.onPasteboardWrite = { writes += 1 }
+
+        let delivered = paster.deliverPasteboardAsPlainText(autoPaste: false) { _ in completions += 1 }
+
+        #expect(!delivered)
+        #expect(completions == 0)
+        #expect(writes == 0)
+    }
+
     @Test("Only a confirmed paste counts as pasted")
     func outcomeDidPaste() {
         #expect(PasteOutcome.pasted.didPaste)

@@ -64,6 +64,13 @@ public final class Paster {
     private let tracker: FrontmostAppTracker
     private let waiter: ActivationWaiter
 
+    /// Called just before the app writes to the pasteboard, while it still
+    /// holds what the user last copied. The monitor only looks at the
+    /// pasteboard every few hundred milliseconds; a copy made since its last
+    /// look would otherwise be overwritten here and then, because our own
+    /// write is marked as seen, never recorded at all.
+    public var onWillWritePasteboard: (() -> Void)?
+
     /// Called immediately after the app writes to the pasteboard, so the monitor
     /// can discount its own write instead of re-recording the item.
     public var onPasteboardWrite: (() -> Void)?
@@ -92,6 +99,14 @@ public final class Paster {
         self.waiter = waiter ?? ActivationWaiter()
     }
 
+    /// Keeps `monitor`'s record truthful across this object's own writes: a
+    /// copy the monitor has not seen yet is recorded before a delivery
+    /// overwrites it, and the delivery itself is not recorded as a new copy.
+    public func attach(_ monitor: ClipboardMonitor) {
+        onWillWritePasteboard = { [weak monitor] in monitor?.poll() }
+        onPasteboardWrite = { [weak monitor] in monitor?.acknowledgeSelfWrite() }
+    }
+
     /// Puts `content` on the pasteboard and optionally pastes it for the user.
     public func deliver(
         _ content: ClipboardContent,
@@ -99,6 +114,7 @@ public final class Paster {
         autoPaste: Bool,
         completion: (@MainActor (PasteOutcome) -> Void)?
     ) {
+        onWillWritePasteboard?()
         if !(plainTextOnly && pasteboard.writePlainText(content)) {
             pasteboard.write(content)
         }
@@ -111,8 +127,26 @@ public final class Paster {
         autoPaste: Bool,
         completion: (@MainActor (PasteOutcome) -> Void)?
     ) {
+        onWillWritePasteboard?()
         pasteboard.write(.text(string))
         finishDelivery(autoPaste: autoPaste, completion: completion)
+    }
+
+    /// Pastes what is on the pasteboard right now, reduced to plain text:
+    /// the "paste as plain text" shortcut. Content without text (an image) is
+    /// pasted as it is.
+    ///
+    /// Returns false, having changed and pasted nothing, when the pasteboard
+    /// is empty; the caller can then fall back to an item from the history.
+    @discardableResult
+    public func deliverPasteboardAsPlainText(
+        autoPaste: Bool,
+        completion: (@MainActor (PasteOutcome) -> Void)?
+    ) -> Bool {
+        onWillWritePasteboard?()
+        guard pasteboard.rewriteAsPlainText() != .empty else { return false }
+        finishDelivery(autoPaste: autoPaste, completion: completion)
+        return true
     }
 
     private func finishDelivery(

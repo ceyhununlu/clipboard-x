@@ -127,6 +127,7 @@ struct HistoryListView: View {
                         HistoryRowView(
                             item: item,
                             isSelected: index == model.selectedIndex,
+                            now: model.referenceDate,
                             shortcut: model.numericShortcutLabel(for: index),
                             thumbnail: ThumbnailCache.shared.thumbnail(for: item) {
                                 model.imageData(for: item)
@@ -144,6 +145,14 @@ struct HistoryListView: View {
                 .padding(.vertical, 4)
             }
             .frame(height: Self.bodyHeight)
+            // This view is rebuilt when the user comes back from the Emoji
+            // tab, scrolled to the top, while the model still has its row
+            // selected: without this the highlight would be out of sight and
+            // Return would paste a row the user cannot see.
+            .onAppear {
+                guard let id = model.selectedItem?.id else { return }
+                proxy.scrollTo(id, anchor: .center)
+            }
             .onChange(of: model.selectedIndex) { _, _ in
                 guard let id = model.selectedItem?.id else { return }
                 withAnimation(.easeOut(duration: 0.1)) { proxy.scrollTo(id, anchor: .center) }
@@ -190,6 +199,9 @@ struct HistoryListView: View {
 struct HistoryRowView: View {
     let item: ClipboardItem
     let isSelected: Bool
+    /// The time the age label is measured against; see
+    /// `HistoryPanelModel.referenceDate`.
+    let now: Date
     let shortcut: String?
     let thumbnail: NSImage?
 
@@ -268,8 +280,12 @@ struct HistoryRowView: View {
         }
     }
 
+    static func ageLabel(createdAt: Date, now: Date) -> String {
+        Formatting.age(of: createdAt, now: now)
+    }
+
     private var subtitle: String {
-        var parts: [String] = [Formatting.age(of: item.createdAt)]
+        var parts: [String] = [Self.ageLabel(createdAt: item.createdAt, now: now)]
         if let pixels = item.pixelDescription {
             parts.append(pixels)
         } else if item.kind == .richText {

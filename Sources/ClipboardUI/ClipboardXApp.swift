@@ -40,6 +40,8 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     private let permission = AccessibilityPermission()
     private let pasteboard = SystemPasteboard()
     private let tracker = FrontmostAppTracker()
+    /// The app to hand focus back to when Settings closes; see `WindowFocusPolicy`.
+    private let settingsOrigin = FrontmostAppTracker()
     private let hotkeys = GlobalHotkeyManager()
     private let caretLocator = CaretLocator()
     private let loginItems = LoginItemManager()
@@ -57,7 +59,6 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     private var updater: UpdateController?
 
     private var cancellables: Set<AnyCancellable> = []
-    private var appliedHotkeys: [HotkeySlot: KeyCombo] = [:]
     /// The "Open at login" preference as of the last settings pass; `nil`
     /// until the first one. See `LoginItemSync`.
     private var syncedLaunchAtLogin: Bool?
@@ -259,10 +260,15 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
 
     private func buildStorage() throws {
         paths = try AppPaths.standard(directoryName: AppInfo.storageDirectoryName)
-        let index = try FileHistoryIndexStore(url: paths.indexURL)
+        let index = try FileHistoryIndexStore(url: paths.indexURL, payloadDirectory: paths.blobsDirectory)
         let blobs = try FileBlobStore(directory: paths.blobsDirectory)
         store = HistoryStore(index: index, blobs: blobs, maxItems: settings.maxItems)
         store.load()
+        if let issue = store.loadIssue {
+            AppLog.app.error(
+                "History file could not be used (\(String(describing: issue), privacy: .public)); set aside with its payloads, starting empty"
+            )
+        }
         let removed = store.removeBrokenItems()
         if removed > 0 {
             AppLog.app.notice("Dropped \(removed) items whose payload files were missing")
@@ -282,9 +288,9 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         monitor = ClipboardMonitor(source: pasteboard) { [weak self] content in
             self?.record(content)
         }
-        paster.onPasteboardWrite = { [weak self] in
-            self?.monitor.acknowledgeSelfWrite()
-        }
+        // A copy the monitor has not polled yet is recorded before we overwrite
+        // the pasteboard, and our own write is not recorded as a new copy.
+        paster.attach(monitor)
         paster.onPermissionMissing = { [weak self] in
             self?.explainMissingPermissionIfNew()
         }
@@ -310,6 +316,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         menuBar.onOpenSettings = { [weak self] in self?.openSettings() }
         menuBar.onMenuWillOpen = { [weak self] in
             guard let self else { return }
+            self.syncHistory()
             // While the popup is up we are the frontmost app, so capturing now
             // would replace the real paste target with nothing.
             if !self.panel.isVisible { self.tracker.capture() }
@@ -320,7 +327,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             self.deliver(item, plainTextOnly: false)
         }
         menuBar.onClearHistory = { [weak self] in self?.confirmClearHistory() }
-        menuBar.onFixPermission = { [weak self] in self?.permission.presentExplanation() }
+        menuBar.onFixPermission = { [weak self] in self?.explainPermission() }
         menuBar.onQuit = { NSApp.terminate(nil) }
 
         bridge.revealStorage = { [weak self] in
@@ -345,6 +352,11 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         settingsWindow = SettingsWindowController {
             SettingsView(settings: settings, store: store, permission: permission, bridge: bridge)
         }
+        settingsWindow.onClose = { [weak self] in
+            guard let self else { return }
+            self.returnFocus(to: self.settingsOrigin)
+        }
+        bridge.follow(store)
     }
 
     private func observeSettings() {
@@ -393,23 +405,39 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     // MARK: - Hotkeys
 
     private func applyHotkeys() {
-        register(settings.openHistoryHotkey, for: .openHistory) { [weak self] in
-            guard let self, !self.forwardToShortcutRecorder(.openHistory) else { return }
-            self.openHistory()
+        var desired: [HotkeySlot: KeyCombo] = [.openHistory: settings.openHistoryHotkey]
+        if settings.isPastePlainTextEnabled {
+            desired[.pastePlainText] = settings.pastePlainTextHotkey
         }
 
-        if settings.isPastePlainTextEnabled {
-            register(settings.pastePlainTextHotkey, for: .pastePlainText) { [weak self] in
-                guard let self, !self.forwardToShortcutRecorder(.pastePlainText) else { return }
-                self.pasteMostRecentAsPlainText()
+        // All at once rather than slot by slot: a shortcut moving from one
+        // action to the other must not be blocked by its own previous owner.
+        let before = hotkeys.registeredCombos
+        let failures = hotkeys.apply(desired) { [weak self] slot in self?.hotkeyPressed(slot) }
+
+        for slot in HotkeySlot.allCases {
+            if let error = failures[slot], let combo = desired[slot] {
+                let message = error.localizedDescription
+                // A failed shortcut is retried on every settings pass; say so once.
+                if bridge.error(for: slot) != message {
+                    AppLog.hotkeys.error("Could not register \(combo.displayString, privacy: .public): \(message, privacy: .public)")
+                }
+                bridge.setError(message, for: slot)
+            } else {
+                // Also for a disabled shortcut: it has no error.
+                bridge.setError(nil, for: slot)
+                if let combo = hotkeys.registeredCombos[slot], before[slot] != combo {
+                    AppLog.hotkeys.info("Registered \(combo.displayString, privacy: .public) for \(slot.rawValue, privacy: .public)")
+                }
             }
-        } else {
-            if appliedHotkeys[.pastePlainText] != nil {
-                hotkeys.unregister(.pastePlainText)
-                appliedHotkeys[.pastePlainText] = nil
-            }
-            // Also when it never registered: a disabled shortcut has no error.
-            bridge.setError(nil, for: .pastePlainText)
+        }
+    }
+
+    private func hotkeyPressed(_ slot: HotkeySlot) {
+        guard !forwardToShortcutRecorder(slot) else { return }
+        switch slot {
+        case .openHistory: openHistory()
+        case .pastePlainText: pasteMostRecentAsPlainText()
         }
     }
 
@@ -421,28 +449,10 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     private func forwardToShortcutRecorder(_ slot: HotkeySlot) -> Bool {
         guard let recorder = NSApp.keyWindow?.firstResponder as? ShortcutRecorderView,
               recorder.isRecording,
-              let combo = appliedHotkeys[slot]
+              let combo = hotkeys.registeredCombos[slot]
         else { return false }
         recorder.record(combo)
         return true
-    }
-
-    private func register(
-        _ combo: KeyCombo,
-        for slot: HotkeySlot,
-        handler: @escaping @MainActor () -> Void
-    ) {
-        guard appliedHotkeys[slot] != combo else { return }
-        switch hotkeys.register(combo, for: slot, handler: handler) {
-        case .success:
-            appliedHotkeys[slot] = combo
-            bridge.setError(nil, for: slot)
-            AppLog.hotkeys.info("Registered \(combo.displayString, privacy: .public) for \(slot.rawValue, privacy: .public)")
-        case .failure(let error):
-            appliedHotkeys[slot] = nil
-            bridge.setError(error.localizedDescription, for: slot)
-            AppLog.hotkeys.error("Could not register \(combo.displayString, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        }
     }
 
     // MARK: - Login item
@@ -495,6 +505,16 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         AppLog.clipboard.debug("Recorded \(item.kind.rawValue, privacy: .public) item, \(item.byteCount) bytes")
     }
 
+    /// Brings the history up to date with the pasteboard right now.
+    ///
+    /// The monitor looks at the pasteboard a few times a second. Whatever the
+    /// user does straight after copying — opening the popup, the status menu —
+    /// must not be shown a list that is one copy behind: the newest row would
+    /// then be the previous copy, and Return would paste that instead.
+    private func syncHistory() {
+        monitor.poll()
+    }
+
     private func openHistory() {
         // While the panel is up we are the frontmost app, so capturing here
         // would erase the real target; closing hands focus back through
@@ -504,6 +524,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             return
         }
         tracker.capture()
+        syncHistory()
         // Everything between the shortcut and `show` is time in which the
         // user's next keys still go to the other app, so it is measured.
         let clock = ContinuousClock()
@@ -553,6 +574,15 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    /// The "paste as plain text" shortcut: pastes what is on the clipboard
+    /// now, without its formatting.
+    ///
+    /// It goes by the clipboard, not by the newest history row. The two
+    /// differ after an older row was picked from the popup, after a copy that
+    /// is deliberately not recorded (a password manager's), and in the moment
+    /// before the monitor has seen a copy; pasting the history row then would
+    /// paste something other than what ⌘V pastes. Only an empty clipboard —
+    /// after a restart, say — falls back to the newest history item.
     private func pasteMostRecentAsPlainText() {
         if panel.isVisible {
             // Keep the target captured when the panel opened; we are frontmost now.
@@ -560,6 +590,11 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         } else {
             tracker.capture()
         }
+        let delivered = paster.deliverPasteboardAsPlainText(autoPaste: settings.autoPaste) { [weak self] outcome in
+            self?.deliveryFinished(outcome, what: "clipboard as plain text")
+        }
+        guard !delivered else { return }
+
         guard let item = store.items.first else {
             NSSound.beep()
             tracker.reactivate()
@@ -575,6 +610,9 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         bridge.storageBytes = store.storageBytes
         // Pick up a login item switched on or off in System Settings meanwhile.
         applyLoginItem()
+        // Remember where the user came from, unless Settings is already up
+        // and we are the frontmost app ourselves.
+        if !settingsWindow.isVisible { settingsOrigin.capture() }
         settingsWindow.show()
     }
 
@@ -603,6 +641,27 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Gives keyboard focus back to `origin` after one of our windows or
+    /// alerts has gone away, when `WindowFocusPolicy` says so.
+    private func returnFocus(to origin: FrontmostAppTracker) {
+        let shouldReturn = WindowFocusPolicy.shouldReturnFocus(
+            appIsActive: NSApp.isActive,
+            hasOtherVisibleWindow: panel.isVisible || settingsWindow.isVisible
+        )
+        if shouldReturn { origin.reactivate() }
+        origin.clear()
+    }
+
+    /// Shows the Accessibility explanation. Choosing "Open System Settings"
+    /// sends the user there; "Not Now" returns them to where they were.
+    private func explainPermission() {
+        let origin = FrontmostAppTracker()
+        origin.capture()
+        NSApp.activate()
+        let openedSettings = permission.presentExplanation()
+        if !openedSettings { returnFocus(to: origin) }
+    }
+
     /// Auto-paste was asked for without an Accessibility grant. Explain once —
     /// sharing the launch prompt's "already told" flag — instead of putting up
     /// a modal alert on every paste.
@@ -614,8 +673,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.permission.refresh()
             guard !self.permission.isTrusted else { return }
-            NSApp.activate()
-            _ = self.permission.presentExplanation()
+            self.explainPermission()
         }
     }
 
@@ -628,8 +686,12 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Clear")
         alert.addButton(withTitle: "Cancel")
+        let origin = FrontmostAppTracker()
+        origin.capture()
         NSApp.activate()
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let confirmed = alert.runModal() == .alertFirstButtonReturn
+        returnFocus(to: origin)
+        guard confirmed else { return }
         store.clear(keepingPinned: true)
         ThumbnailCache.shared.removeAll()
         bridge.storageBytes = store.storageBytes
@@ -647,8 +709,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.permission.refresh()
             guard !self.permission.isTrusted, !self.settings.dismissedAccessibilityPrompt else { return }
-            NSApp.activate()
-            _ = self.permission.presentExplanation()
+            self.explainPermission()
             // Whether they chose Settings or Not Now, do not reappear on every
             // launch — the menu bar item still offers a way back.
             self.settings.dismissedAccessibilityPrompt = true

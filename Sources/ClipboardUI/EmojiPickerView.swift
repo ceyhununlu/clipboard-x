@@ -124,6 +124,9 @@ struct EmojiPickerView: View {
                 .padding(10)
             }
             .frame(maxHeight: .infinity)
+            // Rebuilt scrolled to the top whenever the tab is shown again,
+            // while the model keeps its selection: bring that back into view.
+            .onAppear { proxy.scrollTo(model.selectedIndex, anchor: .center) }
             .onChange(of: model.selectedIndex) { _, index in
                 withAnimation(.easeOut(duration: 0.1)) {
                     proxy.scrollTo(index, anchor: .center)

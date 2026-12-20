@@ -230,6 +230,34 @@ struct HistoryPanelActionTests {
     }
 }
 
+@Suite("History panel row ages")
+@MainActor
+struct HistoryPanelRowAgeTests {
+    @Test("reopening the popup measures row ages from the current time, even when nothing else changed")
+    func reopeningAdvancesTheReferenceDate() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let store = HistoryStore(index: InMemoryHistoryIndexStore(), blobs: InMemoryBlobStore())
+        store.insert(.text("copied a while ago"))
+        let model = HistoryPanelModel(store: store, clock: { now })
+
+        model.reset()
+        #expect(model.referenceDate == Date(timeIntervalSince1970: 1_000))
+
+        // Ten minutes later the popup opens again on an unchanged list.
+        now = now.addingTimeInterval(600)
+        model.reset()
+
+        #expect(model.referenceDate == Date(timeIntervalSince1970: 1_600))
+    }
+
+    @Test("a row's age label is measured against the popup's reference time")
+    func ageLabelUsesReferenceDate() {
+        let created = Date(timeIntervalSince1970: 1_000)
+        #expect(HistoryRowView.ageLabel(createdAt: created, now: created.addingTimeInterval(10)) == "now")
+        #expect(HistoryRowView.ageLabel(createdAt: created, now: created.addingTimeInterval(600)) == "10m")
+    }
+}
+
 @Suite("Panel sizing")
 struct PanelSizingTests {
     @Test("panel height is fixed so search filtering does not jump the window")

@@ -39,6 +39,20 @@ enum PanelFocusPolicy {
     }
 }
 
+/// What to do about keyboard focus once one of our ordinary windows — Settings,
+/// an alert — has gone away.
+///
+/// ClipboardX is a menu bar app: when its last window closes, macOS leaves it
+/// the active app with nothing to show, and the user's typing goes nowhere
+/// until they click a window. Focus therefore goes back to the app they came
+/// from — unless another of our windows is still up, or they have already
+/// moved on to a different app themselves.
+enum WindowFocusPolicy {
+    static func shouldReturnFocus(appIsActive: Bool, hasOtherVisibleWindow: Bool) -> Bool {
+        appIsActive && !hasOtherVisibleWindow
+    }
+}
+
 /// Reconciles the "Open at login" preference with what the system reports.
 ///
 /// The preference and the system's login item are two records of one fact, and

@@ -204,6 +204,123 @@ struct FileStorageTests {
         }
     }
 
+    // MARK: - Quarantine keeps the payloads
+
+    /// A history of two items on disk, then the index replaced by `contents`.
+    private func makeHistory(
+        in tmp: URL, thenOverwriteIndexWith contents: String
+    ) throws -> (indexURL: URL, blobDir: URL, blobNames: [String]) {
+        let indexURL = tmp.appendingPathComponent("history.json")
+        let blobDir = tmp.appendingPathComponent("blobs", isDirectory: true)
+        let store = HistoryStore(
+            index: try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir),
+            blobs: try FileBlobStore(directory: blobDir)
+        )
+        store.insert(textContent("first"))
+        store.insert(textContent("second"))
+        let names = store.items.flatMap(\.blobNames)
+        try Data(contents.utf8).write(to: indexURL)
+        return (indexURL, blobDir, names)
+    }
+
+    @Test("an unreadable history is set aside together with its payloads, which later clean-ups leave alone")
+    func quarantineKeepsPayloads() throws {
+        let tmp = makeTmp()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let (indexURL, blobDir, names) = try makeHistory(in: tmp, thenOverwriteIndexWith: "{not json")
+
+        let index = try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir)
+        let store = HistoryStore(index: index, blobs: try FileBlobStore(directory: blobDir))
+        store.load()
+
+        #expect(store.items.isEmpty)
+        #expect(store.loadIssue == .unreadable)
+        let kept = try #require(index.payloadQuarantineURL)
+        #expect(kept.lastPathComponent == "blobs.corrupt")
+
+        // Normal use afterwards: a copy, then a deletion, which collects garbage.
+        let item = try #require(store.insert(textContent("after")))
+        #expect(try store.content(for: item) == .text("after"))
+        store.delete(item.id)
+
+        #expect(names.count == 2)
+        for name in names {
+            #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent(name).path))
+        }
+        #expect(FileManager.default.fileExists(atPath: index.quarantineURL.path))
+    }
+
+    @Test("a history written by a newer version is reported as such and keeps its payloads")
+    func newerVersionKeepsPayloads() throws {
+        let tmp = makeTmp()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let (indexURL, blobDir, names) = try makeHistory(
+            in: tmp, thenOverwriteIndexWith: #"{"schemaVersion":999,"items":[],"added":true}"#
+        )
+
+        let index = try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir)
+        let store = HistoryStore(index: index, blobs: try FileBlobStore(directory: blobDir))
+        store.load()
+
+        #expect(store.loadIssue == .newerVersion)
+        let kept = try #require(index.payloadQuarantineURL)
+        for name in names {
+            #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent(name).path))
+        }
+    }
+
+    @Test("a history that loads normally reports no issue")
+    func cleanLoadReportsNoIssue() throws {
+        let tmp = makeTmp()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let indexURL = tmp.appendingPathComponent("history.json")
+        let blobDir = tmp.appendingPathComponent("blobs", isDirectory: true)
+        let first = HistoryStore(
+            index: try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir),
+            blobs: try FileBlobStore(directory: blobDir)
+        )
+        first.insert(textContent("kept"))
+
+        let index = try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir)
+        let store = HistoryStore(index: index, blobs: try FileBlobStore(directory: blobDir))
+        store.load()
+
+        #expect(store.items.count == 1)
+        #expect(store.loadIssue == nil)
+        #expect(!FileManager.default.fileExists(atPath: try #require(index.payloadQuarantineURL).path))
+    }
+
+    @Test("a later quarantine with nothing to set aside keeps the payloads of the earlier one")
+    func emptyPayloadFolderDoesNotReplaceQuarantine() throws {
+        let tmp = makeTmp()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let (indexURL, blobDir, names) = try makeHistory(in: tmp, thenOverwriteIndexWith: "{not json")
+        let index = try FileHistoryIndexStore(url: indexURL, payloadDirectory: blobDir)
+        _ = try index.load()
+
+        // Broken again before anything new was stored.
+        try Data("still not json".utf8).write(to: indexURL)
+        _ = try index.load()
+
+        let kept = try #require(index.payloadQuarantineURL)
+        for name in names {
+            #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent(name).path))
+        }
+    }
+
+    @Test("the blob store recreates its folder when it has gone missing")
+    func blobStoreRecreatesMissingFolder() throws {
+        let tmp = makeTmp()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let blobDir = tmp.appendingPathComponent("blobs", isDirectory: true)
+        let blobs = try FileBlobStore(directory: blobDir)
+        try FileManager.default.removeItem(at: blobDir)
+
+        let name = try blobs.write(Data("back".utf8), extension: "txt")
+
+        #expect(try blobs.read(name) == Data("back".utf8))
+    }
+
     // MARK: - AppPaths
 
     @Test("AppPaths.standard() produces expected paths under Application Support")
