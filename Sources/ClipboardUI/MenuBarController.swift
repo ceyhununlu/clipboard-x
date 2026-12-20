@@ -18,6 +18,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     var onClearHistory: () -> Void = {}
     var onFixPermission: () -> Void = {}
     var onCheckForUpdates: () -> Void = {}
+    /// False when there is no updater to ask, as in an unbundled dev build.
+    var canCheckForUpdates = false
     var onQuit: () -> Void = {}
 
     private let store: HistoryStore
@@ -42,6 +44,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             item.button?.setAccessibilityLabel("ClipboardX clipboard history")
             let menu = NSMenu()
             menu.delegate = self
+            // Items are enabled and disabled by hand in `menuNeedsUpdate`;
+            // automatic validation would re-enable every item with a target.
+            menu.autoenablesItems = false
             item.menu = menu
             statusItem = item
         } else if let statusItem {
@@ -143,6 +148,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             keyEquivalent: ""
         )
         updates.target = self
+        updates.isEnabled = canCheckForUpdates
         menu.addItem(updates)
 
         menu.addItem(.separator())

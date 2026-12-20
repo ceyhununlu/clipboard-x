@@ -17,7 +17,8 @@ public enum Formatting {
         let seconds = max(0, now.timeIntervalSince(date))
         switch seconds {
         case ..<45: return "now"
-        case ..<3_600: return "\(Int(seconds / 60))m"
+        // 45–59 seconds would truncate to "0m"; the first minute reads as 1m.
+        case ..<3_600: return "\(max(1, Int(seconds / 60)))m"
         case ..<86_400: return "\(Int(seconds / 3_600))h"
         default: return "\(Int(seconds / 86_400))d"
         }

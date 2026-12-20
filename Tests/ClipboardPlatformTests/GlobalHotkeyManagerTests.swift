@@ -160,7 +160,9 @@ struct GlobalHotkeyManagerTests {
         let taken = HotkeyError.registrationFailed(OSStatus(eventHotKeyExistsErr))
 
         #expect(HotkeyError.invalidCombo.errorDescription?.isEmpty == false)
-        #expect(taken.errorDescription == "That shortcut is already used by another app.")
+        // Carbon only refuses a combo this app already holds, so the message
+        // must point at ClipboardX's own other shortcut, not at "another app".
+        #expect(taken.errorDescription?.contains("ClipboardX's other action") == true)
         #expect(HotkeyError.registrationFailed(-1).errorDescription?.isEmpty == false)
         #expect(HotkeyError.registrationFailed(-1) != taken)
     }

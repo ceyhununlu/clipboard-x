@@ -65,13 +65,20 @@ public final class AccessibilityPermission: ObservableObject {
     /// Triggers the system's own "grant accessibility" prompt. Only the first
     /// call per app identity shows anything; afterwards macOS stays silent, which
     /// is why `presentExplanation()` exists.
+    ///
+    /// This call is also what adds ClipboardX to the Accessibility list in
+    /// System Settings. A plain `AXIsProcessTrusted()` check never does, so
+    /// every path that sends the user to that list goes through here first —
+    /// otherwise they can arrive to find no ClipboardX row to switch on.
     public func requestFromSystem() {
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         isTrusted = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     }
 
-    /// Opens System Settings → Privacy & Security → Accessibility.
+    /// Opens System Settings → Privacy & Security → Accessibility, making sure
+    /// ClipboardX is listed there.
     public func openSystemSettings() {
+        requestFromSystem()
         _ = openAccessibilitySettings()
     }
 
@@ -94,6 +101,7 @@ public final class AccessibilityPermission: ObservableObject {
         alert.addButton(withTitle: "Open System Settings")
         alert.addButton(withTitle: "Not Now")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        requestFromSystem()
         return openAccessibilitySettings()
     }
 

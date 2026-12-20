@@ -29,6 +29,43 @@ struct CaretLocationTests {
     func unavailableAnchor() {
         #expect(CaretLocation.unavailable.anchor == .centered)
     }
+
+    @Test("A large focused area centers the panel over it")
+    func focusedAreaAnchor() {
+        let rect = CGRect(x: 0, y: 0, width: 1_200, height: 800)
+        #expect(CaretLocation.focusedArea(rect).anchor == .centeredIn(rect))
+    }
+}
+
+@Suite("CaretLocator focused-element fallback")
+@MainActor
+struct CaretLocatorFallbackTests {
+    @Test("A field-sized element still anchors the panel to its frame")
+    func smallElementKeepsItsFrame() {
+        let field = CGRect(x: 100, y: 500, width: 300, height: 24)
+        #expect(
+            CaretLocator.location(forFocusedElement: field, pointer: CGPoint(x: 120, y: 510))
+                == .focusedElement(field)
+        )
+    }
+
+    @Test("An editor-sized element with the pointer over it anchors at the pointer")
+    func largeElementPrefersThePointer() {
+        // A terminal or Electron editor: one element as big as the window.
+        let editor = CGRect(x: 0, y: 0, width: 1_440, height: 860)
+        let pointer = CGPoint(x: 700, y: 400)
+        #expect(CaretLocator.location(forFocusedElement: editor, pointer: pointer) == .mouse(pointer))
+    }
+
+    @Test("An editor-sized element with the pointer elsewhere centers the panel over it")
+    func largeElementWithoutPointerUsesItsMiddle() {
+        let editor = CGRect(x: 0, y: 0, width: 1_440, height: 860)
+        #expect(CaretLocator.location(forFocusedElement: editor, pointer: nil) == .focusedArea(editor))
+        #expect(
+            CaretLocator.location(forFocusedElement: editor, pointer: CGPoint(x: 2_000, y: 100))
+                == .focusedArea(editor)
+        )
+    }
 }
 
 @Suite("CaretLocator")
@@ -41,7 +78,7 @@ struct CaretLocatorTests {
         switch location {
         case .mouse, .unavailable:
             break
-        case .caret, .focusedElement:
+        case .caret, .focusedElement, .focusedArea:
             Issue.record("no process was given, so no AX rect should be reported")
         }
     }
@@ -53,7 +90,7 @@ struct CaretLocatorTests {
         switch location {
         case .mouse, .unavailable:
             break
-        case .caret, .focusedElement:
+        case .caret, .focusedElement, .focusedArea:
             Issue.record("pid -1 cannot have a focused element")
         }
     }
@@ -65,7 +102,7 @@ struct CaretLocatorTests {
         )
 
         switch location {
-        case .caret(let rect), .focusedElement(let rect):
+        case .caret(let rect), .focusedElement(let rect), .focusedArea(let rect):
             #expect(rect.height > 0)
         case .mouse(let point):
             #expect(point.x.isFinite)

@@ -3,7 +3,7 @@
 # Packages build/ClipboardX.app into a distributable zip.
 #
 # Environment:
-#   VERSION   marketing version used in the archive name (default: 1.0.0)
+#   VERSION   marketing version (default: from .release-please-manifest.json) used in the archive name (default: 1.0.0)
 #
 # Accepts ad-hoc or Developer ID Application signatures. Refuses Apple
 # Development identities so personal/dev certs never ship in Releases.
@@ -14,7 +14,8 @@ APP_NAME="ClipboardX"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build"
 APP="$OUT/$APP_NAME.app"
-VERSION="${VERSION:-1.0.0}"
+MANIFEST_VERSION="$(sed -n 's/.*"\.": *"\([^"]*\)".*/\1/p' "$ROOT/.release-please-manifest.json" 2>/dev/null || true)"
+VERSION="${VERSION:-${MANIFEST_VERSION:-0.0.0}}"
 ARCHIVE="$OUT/${APP_NAME}-${VERSION}-macos-universal.zip"
 
 if [[ ! -d "$APP" ]]; then

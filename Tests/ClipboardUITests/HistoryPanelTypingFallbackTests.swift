@@ -127,4 +127,52 @@ struct HistoryPanelTypingFallbackTests {
         #expect(consumed)
         #expect(query == "ö")
     }
+
+    @Test(
+        "keys that only report an invisible function-key character are never appended",
+        arguments: [
+            (VirtualKey.arrowLeft, "\u{F702}"),
+            (VirtualKey.arrowRight, "\u{F703}"),
+            (UInt16(115), "\u{F729}"),   // Home
+            (UInt16(119), "\u{F72B}"),   // End
+            (UInt16(117), "\u{F728}"),   // forward delete
+            (UInt16(96), "\u{F708}"),    // F5
+        ]
+    )
+    func functionKeyCharactersAreNotText(keyCode: UInt16, characters: String) {
+        var query = ""
+        let consumed = HistoryPanelTypingFallback.apply(
+            keyCode: keyCode,
+            characters: characters,
+            command: false,
+            control: false,
+            option: false,
+            searchFieldFocused: false,
+            append: { query.append(contentsOf: $0) },
+            deleteBackward: {}
+        )
+        #expect(!consumed)
+        #expect(query.isEmpty)
+    }
+
+    @Test("ordinary non-ASCII typing still reaches the query")
+    func nonASCIITypingIsText() {
+        var query = ""
+        for typed in ["ş", "é", "日", "🙂"] {
+            #expect(
+                HistoryPanelTypingFallback.apply(
+                    keyCode: VirtualKey.a,
+                    characters: typed,
+                    command: false,
+                    control: false,
+                    option: false,
+                    searchFieldFocused: false,
+                    append: { query.append(contentsOf: $0) },
+                    deleteBackward: {}
+                )
+            )
+        }
+        #expect(query == "şé日🙂")
+    }
 }
+

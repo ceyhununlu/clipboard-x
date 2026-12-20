@@ -123,6 +123,36 @@ struct ClipboardContentTests {
         #expect(!preview.hasSuffix("…"))
     }
 
+    @Test("ClipboardPreview.text drops leading and trailing whitespace")
+    func previewTextTrimsEdges() {
+        #expect(ClipboardPreview.text(from: "  \n\thello world \n ") == "hello world")
+        #expect(ClipboardPreview.text(from: " \n\t ") == "")
+    }
+
+    @Test("ClipboardPreview.text counts the collapsed separators toward the limit")
+    func previewTextCountsSeparators() {
+        // Collapsed form is "aaa bbb ccc" (11 characters).
+        #expect(ClipboardPreview.text(from: "aaa   bbb\nccc", limit: 11) == "aaa bbb ccc")
+        #expect(ClipboardPreview.text(from: "aaa   bbb\nccc", limit: 10) == "aaa bbb cc…")
+        #expect(ClipboardPreview.text(from: "aaa   bbb\nccc", limit: 4) == "aaa …")
+        #expect(ClipboardPreview.text(from: "aaa   bbb\nccc", limit: 3) == "aaa…")
+        // Trailing whitespace is not content, so it must not force an ellipsis.
+        #expect(ClipboardPreview.text(from: "aaa   \n", limit: 3) == "aaa")
+    }
+
+    @Test("ClipboardPreview.text stays fast on a multi-megabyte copy")
+    func previewTextIsBoundedByTheLimit() {
+        let line = String(repeating: "lorem ipsum dolor sit amet ", count: 4) + "\n"
+        let big = String(repeating: line, count: 8 * 1024 * 1024 / line.utf8.count)
+        let clock = ContinuousClock()
+        var preview = ""
+        let elapsed = clock.measure { preview = ClipboardPreview.text(from: big) }
+        #expect(preview.count == ClipboardItem.previewCharacterLimit + 1)
+        // The old implementation split the whole string (hundreds of ms here);
+        // a bounded scan finishes in well under a millisecond.
+        #expect(elapsed < .milliseconds(50))
+    }
+
     // MARK: - ClipboardPreview.searchText
 
     @Test("ClipboardPreview.searchText lowercases the input")
@@ -222,6 +252,19 @@ struct ClipboardContentTests {
         let now = Date()
         #expect(Formatting.age(of: now.addingTimeInterval(-60), now: now) == "1m")
         #expect(Formatting.age(of: now.addingTimeInterval(-120), now: now) == "2m")
+    }
+
+    @Test("Formatting.age never shows 0m: 45–59 seconds reads as 1m")
+    func formattingAgeNeverZeroMinutes() {
+        let now = Date()
+        #expect(Formatting.age(of: now.addingTimeInterval(-45), now: now) == "1m")
+        #expect(Formatting.age(of: now.addingTimeInterval(-59), now: now) == "1m")
+    }
+
+    @Test("Formatting.age treats a timestamp from the future as now")
+    func formattingAgeFuture() {
+        let now = Date()
+        #expect(Formatting.age(of: now.addingTimeInterval(600), now: now) == "now")
     }
 
     @Test("Formatting.age returns hours for intervals between 1h and 1d")

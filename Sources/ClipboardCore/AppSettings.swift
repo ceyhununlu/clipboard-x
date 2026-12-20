@@ -108,15 +108,15 @@ public final class AppSettings: ObservableObject {
 
     public init(store: KeyValueStore = UserDefaults.standard) {
         self.store = store
-        maxItems = Self.clampMaxItems(read(Key.maxItems) ?? Self.defaultMaxItems)
+        maxItems = Self.clampMaxItems(readInt(Key.maxItems) ?? Self.defaultMaxItems)
         openHistoryHotkey = readCombo(Key.openHistoryHotkey) ?? .openHistoryDefault
         pastePlainTextHotkey = readCombo(Key.pastePlainTextHotkey) ?? .pastePlainTextDefault
-        isPastePlainTextEnabled = read(Key.pastePlainTextEnabled) ?? true
-        launchAtLogin = read(Key.launchAtLogin) ?? false
-        autoPaste = read(Key.autoPaste) ?? true
-        captureImages = read(Key.captureImages) ?? true
-        showsMenuBarIcon = read(Key.showsMenuBarIcon) ?? true
-        dismissedAccessibilityPrompt = read(Key.dismissedAccessibilityPrompt) ?? false
+        isPastePlainTextEnabled = readBool(Key.pastePlainTextEnabled) ?? true
+        launchAtLogin = readBool(Key.launchAtLogin) ?? false
+        autoPaste = readBool(Key.autoPaste) ?? true
+        captureImages = readBool(Key.captureImages) ?? true
+        showsMenuBarIcon = readBool(Key.showsMenuBarIcon) ?? true
+        dismissedAccessibilityPrompt = readBool(Key.dismissedAccessibilityPrompt) ?? false
         if let raw: String = read(Key.appearance),
            let preference = AppearancePreference(rawValue: raw) {
             appearance = preference
@@ -145,6 +145,28 @@ public final class AppSettings: ObservableObject {
 
     private func read<T>(_ key: String) -> T? {
         store.object(forKey: key) as? T
+    }
+
+    /// Booleans and integers also arrive as strings: from launch arguments
+    /// (`open ClipboardX.app --args -autoPaste NO`) and from a `defaults write`
+    /// without `-bool`/`-int`. A plain `as? Bool` would silently ignore those
+    /// and fall back to the default.
+    private func readBool(_ key: String) -> Bool? {
+        let value = store.object(forKey: key)
+        if let bool = value as? Bool { return bool }
+        guard let string = value as? String else { return nil }
+        switch string.lowercased() {
+        case "yes", "true", "1": return true
+        case "no", "false", "0": return false
+        default: return nil
+        }
+    }
+
+    private func readInt(_ key: String) -> Int? {
+        let value = store.object(forKey: key)
+        if let int = value as? Int { return int }
+        if let string = value as? String { return Int(string) }
+        return nil
     }
 
     private func write(_ value: Any, _ key: String) {

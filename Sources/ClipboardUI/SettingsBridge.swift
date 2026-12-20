@@ -26,6 +26,8 @@ final class SettingsBridge: ObservableObject {
     }
 
     func setError(_ message: String?, for slot: HotkeySlot) {
+        // Runs on every settings pass; skip the publish when nothing changed.
+        guard hotkeyErrors[slot] != message else { return }
         if let message {
             hotkeyErrors[slot] = message
         } else {

@@ -76,15 +76,39 @@ final class EmojiPickerModel: ObservableObject {
         selectedIndex = clamp(selectedIndex + delta)
     }
 
+    /// Moves the highlight around the grid.
+    ///
+    /// Left and right walk the emoji in reading order, so the end of one row
+    /// continues on the next and every emoji is reachable from the keyboard.
+    /// Up and down keep the column; stepping down into a shorter last row lands
+    /// on its final emoji, and stepping past the first or last row does nothing.
     func moveSelection(rows rowDelta: Int, columns columnDelta: Int) {
         guard !visibleEmoji.isEmpty else { return }
         let columns = Self.columns
-        let row = selectedIndex / columns
-        let col = selectedIndex % columns
-        let nextRow = max(0, row + rowDelta)
-        let nextCol = min(columns - 1, max(0, col + columnDelta))
-        let candidate = nextRow * columns + nextCol
-        selectedIndex = clamp(candidate)
+        let lastIndex = visibleEmoji.count - 1
+        var index = clamp(selectedIndex + columnDelta)
+
+        if rowDelta != 0 {
+            let target = index + rowDelta * columns
+            if target < 0 {
+                // Already on (or jumping past) the first row: stay in the column.
+                index %= columns
+            } else if target > lastIndex {
+                // Only move if there is a row below; never slide sideways
+                // along the last row.
+                if index / columns < lastIndex / columns { index = lastIndex }
+            } else {
+                index = target
+            }
+        }
+        selectedIndex = index
+    }
+
+    /// Picks a category chip. A chip only scopes the unfiltered grid, so any
+    /// search is cleared first — otherwise the click would appear to do nothing.
+    func selectCategory(_ id: String) {
+        query = ""
+        selectedCategoryID = id
     }
 
     func select(index: Int) {

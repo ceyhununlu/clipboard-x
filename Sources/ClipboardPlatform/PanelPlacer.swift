@@ -6,6 +6,9 @@ public enum PanelAnchor: Equatable, Sendable {
     case belowRect(CGRect)
     /// A bare location, such as the mouse, treated as a zero-height rect.
     case atPoint(CGPoint)
+    /// A region known to hold the user's attention but not the exact spot,
+    /// such as a whole editor: the panel is centred over it.
+    case centeredIn(CGRect)
     /// No usable anchor; fall back to the middle of the screen.
     case centered
 }
@@ -36,6 +39,11 @@ public enum PanelPlacer {
         case .atPoint(let point):
             let rect = CGRect(origin: point, size: .zero)
             preferred = belowOrigin(panelSize: panelSize, rect: rect, visibleFrame: visibleFrame)
+        case .centeredIn(let rect):
+            preferred = CGPoint(
+                x: rect.midX - panelSize.width / 2,
+                y: rect.midY - panelSize.height / 2
+            )
         case .centered:
             preferred = CGPoint(
                 x: visibleFrame.minX + (visibleFrame.width - panelSize.width) / 2,

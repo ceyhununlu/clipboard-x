@@ -49,7 +49,13 @@ public final class HistoryStore: ObservableObject {
 
     public func load() {
         do {
-            items = try index.load()
+            // Older versions stored search text lowercased but not folded;
+            // folding is idempotent, so normalising on every load is safe.
+            items = try index.load().map { item in
+                var item = item
+                item.searchText = SearchFolding.fold(item.searchText)
+                return item
+            }
         } catch {
             items = []
             report(error, while: "loading history")
@@ -67,9 +73,20 @@ public final class HistoryStore: ObservableObject {
 
         let fingerprint = content.fingerprint
         if let existing = items.firstIndex(where: { $0.fingerprint == fingerprint }) {
-            var item = items.remove(at: existing)
-            item.createdAt = clock()
+            let previous = items.remove(at: existing)
+            // Text and rich text share a fingerprint, so the same words can
+            // come back with different formatting. The row keeps its identity
+            // and pin, but holds what was copied last: pasting it must match
+            // the clipboard the user just produced.
+            var item: ClipboardItem
+            do {
+                item = try makeItem(from: content, id: previous.id, isPinned: previous.isPinned)
+            } catch {
+                item = previous
+                item.createdAt = clock()
+            }
             items.insert(item, at: 0)
+            if item.blobNames != previous.blobNames { collectGarbage() }
             persist()
             return item
         }
@@ -163,14 +180,20 @@ public final class HistoryStore: ObservableObject {
 
     // MARK: - Internals
 
-    private func makeItem(from content: ClipboardContent) throws -> ClipboardItem {
+    private func makeItem(
+        from content: ClipboardContent,
+        id: UUID = UUID(),
+        isPinned: Bool = false
+    ) throws -> ClipboardItem {
         let now = clock()
         switch content {
         case .text(let string):
             let blob = try blobs.write(Data(string.utf8), extension: "txt")
             return ClipboardItem(
+                id: id,
                 createdAt: now,
                 kind: .text,
+                isPinned: isPinned,
                 fingerprint: content.fingerprint,
                 previewText: ClipboardPreview.text(from: string),
                 searchText: ClipboardPreview.searchText(from: string),
@@ -181,8 +204,10 @@ public final class HistoryStore: ObservableObject {
             let textBlob = try blobs.write(Data(plain.utf8), extension: "txt")
             let rtfBlob = try blobs.write(rtf, extension: "rtf")
             return ClipboardItem(
+                id: id,
                 createdAt: now,
                 kind: .richText,
+                isPinned: isPinned,
                 fingerprint: content.fingerprint,
                 previewText: ClipboardPreview.text(from: plain),
                 searchText: ClipboardPreview.searchText(from: plain),
@@ -194,8 +219,10 @@ public final class HistoryStore: ObservableObject {
             let blob = try blobs.write(payload.pngData, extension: "png")
             let label = "Image \(payload.pixelWidth) × \(payload.pixelHeight)"
             return ClipboardItem(
+                id: id,
                 createdAt: now,
                 kind: .image,
+                isPinned: isPinned,
                 fingerprint: content.fingerprint,
                 previewText: label,
                 searchText: ClipboardPreview.searchText(from: label),
@@ -231,14 +258,7 @@ public final class HistoryStore: ObservableObject {
     }
 
     private func collectGarbage() {
-        let referenced = Set(items.flatMap(\.blobNames))
-        if let fileStore = blobs as? FileBlobStore {
-            fileStore.prune(keeping: referenced)
-        } else if let memoryStore = blobs as? InMemoryBlobStore {
-            for name in memoryStore.names.subtracting(referenced) {
-                try? memoryStore.delete(name)
-            }
-        }
+        blobs.prune(keeping: Set(items.flatMap(\.blobNames)))
     }
 
     private func persist() {

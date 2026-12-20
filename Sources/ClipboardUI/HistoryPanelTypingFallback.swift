@@ -28,10 +28,20 @@ enum HistoryPanelTypingFallback {
         }
 
         guard let characters, !characters.isEmpty else { return false }
-        guard characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
-            return false
-        }
+        guard characters.unicodeScalars.allSatisfy(isTypedText) else { return false }
         append(characters)
         return true
     }
+
+    /// Whether a scalar is something the user typed, as opposed to a key that
+    /// only *reports* a character. Arrows, Home/End, forward delete and the
+    /// F-keys arrive with invisible private-use scalars (`NSUpArrowFunctionKey`
+    /// is U+F700, and so on); appending one to the query would silently filter
+    /// the list down to nothing.
+    private static func isTypedText(_ scalar: Unicode.Scalar) -> Bool {
+        !CharacterSet.controlCharacters.contains(scalar) && !functionKeyScalars.contains(scalar.value)
+    }
+
+    /// The range AppKit reserves for function-key characters.
+    private static let functionKeyScalars: ClosedRange<UInt32> = 0xF700...0xF8FF
 }

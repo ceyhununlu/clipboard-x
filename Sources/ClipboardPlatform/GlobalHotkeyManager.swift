@@ -20,7 +20,9 @@ public enum HotkeyError: Error, Equatable, LocalizedError {
             return "A shortcut needs at least one of Command, Control or Option."
         case .registrationFailed(let status):
             if status == OSStatus(eventHotKeyExistsErr) {
-                return "That shortcut is already used by another app."
+                // Carbon only reports this for a combo this app registered
+                // itself; another app holding the same keys goes unnoticed.
+                return "That shortcut is already assigned to ClipboardX's other action. Choose a different one."
             }
             return "That shortcut could not be registered (error \(status)). Try another one."
         }

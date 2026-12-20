@@ -90,6 +90,8 @@ struct HistoryListView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
+                // Otherwise assistive tech reads the symbol's own name, "Close".
+                .accessibilityLabel("Clear search")
             }
 
             Text(countLabel)

@@ -4,7 +4,7 @@
 
 ## Test plan
 
-- [ ] `make verify` (or `swift test`) passes locally
+- [ ] `make check` passes locally (`make verify` also builds the bundle)
 - [ ] Manually exercised the affected UI / behaviour (if applicable)
 
 ## Checklist

@@ -4,6 +4,43 @@ import ClipboardCore
 import CoreGraphics
 import Foundation
 
+/// What became of a delivery once the item was on the pasteboard.
+///
+/// A plain "did it paste" flag hides the difference between "the user has
+/// auto-paste off" and "the target app never came forward"; the distinction is
+/// what makes a missed paste diagnosable from the log.
+public enum PasteOutcome: Equatable, Sendable {
+    /// ⌘V was sent after the target app was seen frontmost.
+    case pasted
+    /// ⌘V was sent to the target app, but it was never seen frontmost in time,
+    /// so the keystroke may not have landed.
+    case postedUnconfirmed
+    /// The item was only copied; no keystroke was sent.
+    case copiedOnly(Reason)
+
+    public enum Reason: Equatable, Sendable {
+        case autoPasteOff
+        case accessibilityNotGranted
+        /// No app was captured to paste into, and ClipboardX itself is frontmost.
+        case noTargetApp
+        /// The system refused to create the key event.
+        case eventUnavailable
+    }
+
+    /// True only when the paste is known to have been sent to a focused target.
+    public var didPaste: Bool { self == .pasted }
+}
+
+/// Where a synthesized ⌘V is sent.
+public enum PasteKeystrokeRoute: String, Sendable {
+    /// Addressed to the target app's process: it cannot land in another app.
+    case targetProcess
+    /// Posted into the login session like a real key press, so it reaches
+    /// whatever holds keyboard focus. Only ever used once the target app has
+    /// been confirmed frontmost.
+    case session
+}
+
 /// Delivers a history item to the app the user was working in.
 ///
 /// The pasteboard write always happens; synthesizing paste needs Accessibility.
@@ -31,6 +68,16 @@ public final class Paster {
     /// can discount its own write instead of re-recording the item.
     public var onPasteboardWrite: (() -> Void)?
 
+    /// How the keystroke is sent once the target app is confirmed frontmost.
+    /// A target that never came forward is always addressed by process.
+    public var route: PasteKeystrokeRoute = .targetProcess
+
+    /// Called when auto-paste was asked for but Accessibility is not granted.
+    /// The item is on the pasteboard by then; whether and how often to explain
+    /// that to the user is the app's decision, not something to do on every
+    /// paste from inside the delivery path.
+    public var onPermissionMissing: (() -> Void)?
+
     public init(
         pasteboard: SystemPasteboard,
         permission: AccessibilityPermission,
@@ -50,7 +97,7 @@ public final class Paster {
         _ content: ClipboardContent,
         plainTextOnly: Bool,
         autoPaste: Bool,
-        completion: (@MainActor (Bool) -> Void)?
+        completion: (@MainActor (PasteOutcome) -> Void)?
     ) {
         if !(plainTextOnly && pasteboard.writePlainText(content)) {
             pasteboard.write(content)
@@ -62,7 +109,7 @@ public final class Paster {
     public func deliverText(
         _ string: String,
         autoPaste: Bool,
-        completion: (@MainActor (Bool) -> Void)?
+        completion: (@MainActor (PasteOutcome) -> Void)?
     ) {
         pasteboard.write(.text(string))
         finishDelivery(autoPaste: autoPaste, completion: completion)
@@ -70,23 +117,25 @@ public final class Paster {
 
     private func finishDelivery(
         autoPaste: Bool,
-        completion: (@MainActor (Bool) -> Void)?
+        completion: (@MainActor (PasteOutcome) -> Void)?
     ) {
         onPasteboardWrite?()
 
         permission.refresh()
-        let canPaste = autoPaste && AXIsProcessTrusted()
+        let isTrusted = AXIsProcessTrusted()
         let target = tracker.capturedApp
 
         // Hand activation back first in every case, so the user is returned to
         // their app even when we end up not pasting.
         tracker.reactivate()
 
-        guard canPaste else {
-            if autoPaste, !AXIsProcessTrusted() {
-                permission.presentExplanation()
-            }
-            completion?(false)
+        guard autoPaste else {
+            completion?(.copiedOnly(.autoPasteOff))
+            return
+        }
+        guard isTrusted else {
+            completion?(.copiedOnly(.accessibilityNotGranted))
+            onPermissionMissing?()
             return
         }
 
@@ -94,7 +143,11 @@ public final class Paster {
             // Nothing was captured, so there is no app to wait for. If we are not
             // the active app the frontmost one is the user's; otherwise a
             // session-wide ⌘V would only reach ourselves.
-            completion?(NSApp.isActive ? false : synthesizeCommandV(into: nil))
+            if NSApp.isActive {
+                completion?(.copiedOnly(.noTargetApp))
+            } else {
+                completion?(synthesizeCommandV(into: nil) ? .pasted : .copiedOnly(.eventUnavailable))
+            }
             return
         }
 
@@ -103,15 +156,24 @@ public final class Paster {
             isActive: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid },
             retryActivation: { [tracker] in _ = tracker.reactivate() },
             completion: { [weak self] activated in
-                // Post even when the switch was not observed in time: the event
-                // is addressed to the target's process, so it cannot reach any
-                // other app, and a target that came forward late still gets it.
                 guard let self else {
-                    completion?(false)
+                    completion?(.copiedOnly(.eventUnavailable))
                     return
                 }
-                let posted = self.synthesizeCommandV(into: pid)
-                completion?(activated && posted)
+                // Post even when the switch was not observed in time, but then
+                // only to the target's own process: that cannot reach any other
+                // app, and a target that came forward late still gets it.
+                // The session route reaches whatever is frontmost, so it is
+                // only taken if the target still is at this very moment, not
+                // merely when the wait ended.
+                let isStillFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                let usesSession = activated && isStillFrontmost && self.route == .session
+                let posted = self.synthesizeCommandV(into: usesSession ? nil : pid)
+                guard posted else {
+                    completion?(.copiedOnly(.eventUnavailable))
+                    return
+                }
+                completion?(activated ? .pasted : .postedUnconfirmed)
             }
         )
     }

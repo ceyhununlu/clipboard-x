@@ -38,8 +38,13 @@ feature branches, pull requests into `main`, and releases driven by
 4. Run checks locally:
 
    ```bash
-   make verify
+   make check     # build + every test; one line when it passes
+   make verify    # the same tests, verbosely, then assemble the release bundle
    ```
+
+   `make check FILTER=HistoryStore` runs a single suite. After changing how the
+   app launches or shows its windows, `make smoke` starts a development copy
+   and checks that the popup and Settings really appear.
 
 5. Push your branch and open a **pull request against `main`**. GitHub Actions
    must pass before merge. **`main` is protected** — no direct pushes.
@@ -50,6 +55,21 @@ feature branches, pull requests into `main`, and releases driven by
    the GitHub Release.
 
 You do **not** tag releases manually.
+
+## Running a development copy
+
+```bash
+make dev        # build and launch "ClipboardX Dev" (opens with ⌃⇧⌘V)
+make dev-logs   # stream its log
+make dev-stop
+make dev-reset  # forget its history and preferences
+```
+
+**ClipboardX Dev** has its own bundle id, preferences, history folder and
+shortcuts, and no auto-updater, so it runs next to an installed ClipboardX
+without sharing or disturbing anything. `make run` and `make install`, by
+contrast, launch the release build, which quits and replaces the copy you use
+every day.
 
 ## Local builds
 
@@ -79,6 +99,9 @@ or anything under `docs/superpowers/` (local planning notes).
 
 Prefer putting testable logic in `ClipboardCore` / `ClipboardPlatform` with
 protocol boundaries. UI changes should stay thin.
+
+[AGENTS.md](AGENTS.md) has a task-to-file map and the project's working rules;
+it is written for coding agents but is the quickest orientation for anyone.
 
 ## First-time repository setup (maintainers)
 

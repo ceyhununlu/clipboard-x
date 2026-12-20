@@ -141,6 +141,22 @@ public enum VirtualKey {
         names[keyCode] ?? "Key \(keyCode)"
     }
 
+    private static let digits: [UInt16: Int] = [
+        // Number row.
+        29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+        // Keypad.
+        82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9,
+    ]
+
+    /// The digit printed on a number key, whatever the keyboard layout.
+    ///
+    /// Shortcuts such as ⌘1 must go by key position: on layouts like French
+    /// AZERTY the number row types punctuation unless Shift is held, so the
+    /// character an event reports for that key is `&`, not `1`.
+    public static func digit(for keyCode: UInt16) -> Int? {
+        digits[keyCode]
+    }
+
     /// Lowercased single character suitable for a menu key equivalent, or empty
     /// when the key has no printable equivalent.
     public static func menuEquivalent(for keyCode: UInt16) -> String {

@@ -10,6 +10,9 @@ public protocol BlobStoring: AnyObject {
     func delete(_ name: String) throws
     /// Total bytes currently held.
     func totalBytes() -> Int
+    /// Removes every blob not named in `referenced`. Returns the count removed.
+    @discardableResult
+    func prune(keeping referenced: Set<String>) -> Int
 }
 
 public enum BlobStoreError: Error, Equatable {
@@ -62,7 +65,6 @@ public final class FileBlobStore: BlobStoring {
         }
     }
 
-    /// Removes blobs no longer referenced by any item. Returns the count removed.
     @discardableResult
     public func prune(keeping referenced: Set<String>) -> Int {
         let names = (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? []
@@ -99,6 +101,13 @@ public final class InMemoryBlobStore: BlobStoring {
     public func delete(_ name: String) throws { storage.removeValue(forKey: name) }
 
     public func totalBytes() -> Int { storage.values.reduce(0) { $0 + $1.count } }
+
+    @discardableResult
+    public func prune(keeping referenced: Set<String>) -> Int {
+        let orphans = names.subtracting(referenced)
+        orphans.forEach { storage.removeValue(forKey: $0) }
+        return orphans.count
+    }
 
     public var names: Set<String> { Set(storage.keys) }
 }

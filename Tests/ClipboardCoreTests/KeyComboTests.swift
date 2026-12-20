@@ -191,4 +191,25 @@ struct KeyComboTests {
             #expect(!name.isEmpty, "keyCode \(code) returned empty string")
         }
     }
+
+    // MARK: - VirtualKey.digit
+
+    @Test("number-row and keypad keys map to their digit by position, not by typed character")
+    func digitForKeyCode() {
+        // The number row is not in numeric order: 5 and 6, and 9, 7, 8 are swapped.
+        let numberRow: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 29: 0]
+        for (keyCode, digit) in numberRow {
+            #expect(VirtualKey.digit(for: keyCode) == digit)
+        }
+        #expect(VirtualKey.digit(for: 83) == 1)
+        #expect(VirtualKey.digit(for: 92) == 9)
+    }
+
+    @Test("keys that are not digits have no digit")
+    func digitForNonDigitKeys() {
+        #expect(VirtualKey.digit(for: VirtualKey.v) == nil)
+        #expect(VirtualKey.digit(for: VirtualKey.returnKey) == nil)
+        #expect(VirtualKey.digit(for: 90) == nil)   // F20 sits between keypad 7 and 8
+    }
 }
+
