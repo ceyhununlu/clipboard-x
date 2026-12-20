@@ -107,6 +107,69 @@ struct HistoryStoreTests {
         #expect(store.items[0].id == textId)
     }
 
+    @Test("re-copying the same words with formatting upgrades the stored item to rich text")
+    func recopyWithFormattingKeepsTheLatestPayload() throws {
+        let (store, _, _) = makeStore(clock: makeSequentialClock())
+        store.insert(textContent("hello"))
+        let id = try #require(store.items.first?.id)
+        store.togglePin(id)
+
+        let rtf = Data("{\\rtf1 hello}".utf8)
+        store.insert(richTextContent(rtf: rtf, plain: "hello"))
+
+        #expect(store.items.count == 1)
+        let item = try #require(store.items.first)
+        #expect(item.id == id)
+        #expect(item.isPinned)
+        #expect(item.kind == .richText)
+        #expect(try store.content(for: item) == .richText(rtf: rtf, plain: "hello"))
+    }
+
+    @Test("re-copying the same words as plain text drops the stale formatting and its blob")
+    func recopyAsPlainTextDropsFormatting() throws {
+        let (store, blobs, _) = makeStore(clock: makeSequentialClock())
+        store.insert(richTextContent(rtf: Data("{\\rtf1 hello}".utf8), plain: "hello"))
+        #expect(blobs.names.contains { $0.hasSuffix(".rtf") })
+
+        store.insert(textContent("hello"))
+
+        let item = try #require(store.items.first)
+        #expect(store.items.count == 1)
+        #expect(item.kind == .text)
+        #expect(item.rtfBlob == nil)
+        #expect(try store.content(for: item) == .text("hello"))
+        #expect(!blobs.names.contains { $0.hasSuffix(".rtf") })
+    }
+
+    @Test("re-copying rich text with different RTF bytes keeps the newest RTF")
+    func recopyRichTextKeepsNewestRTF() throws {
+        let (store, blobs, _) = makeStore(clock: makeSequentialClock())
+        store.insert(richTextContent(rtf: Data("old".utf8), plain: "hello"))
+        store.insert(richTextContent(rtf: Data("new".utf8), plain: "hello"))
+
+        let item = try #require(store.items.first)
+        #expect(store.items.count == 1)
+        #expect(try store.content(for: item) == .richText(rtf: Data("new".utf8), plain: "hello"))
+        #expect(blobs.names.filter { $0.hasSuffix(".rtf") }.count == 1)
+    }
+
+    @Test("load re-folds search text written by an older version")
+    func loadRefoldsLegacySearchText() {
+        let legacy = ClipboardItem(
+            createdAt: Date(timeIntervalSince1970: 0),
+            kind: .text,
+            fingerprint: "fp",
+            previewText: "İstanbul",
+            searchText: "İstanbul".lowercased(),
+            byteCount: 9,
+            textBlob: "missing.txt"
+        )
+        let index = InMemoryHistoryIndexStore(initial: [legacy])
+        let store = HistoryStore(index: index, blobs: InMemoryBlobStore())
+        store.load()
+        #expect(store.items.first?.searchText == "istanbul")
+    }
+
     // MARK: - Capacity
     // Note: HistoryStore clamps maxItems to 5...200 (AppSettings.maxItemsRange).
     // Tests use maxItems: 5 (the minimum) and insert 8 items to trigger eviction.

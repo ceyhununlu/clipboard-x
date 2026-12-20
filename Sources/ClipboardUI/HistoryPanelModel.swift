@@ -148,7 +148,7 @@ final class HistoryPanelModel: ObservableObject {
         do {
             return try store.content(for: item)
         } catch {
-            AppLog.panel.error("Could not read item payload: \(String(describing: error))")
+            AppLog.panel.error("Could not read item payload: \(String(describing: error), privacy: .public)")
             return nil
         }
     }

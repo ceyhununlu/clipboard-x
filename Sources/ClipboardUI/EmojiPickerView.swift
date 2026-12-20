@@ -45,6 +45,8 @@ struct EmojiPickerView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
+                // Otherwise assistive tech reads the symbol's own name, "Close".
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 12)
@@ -57,7 +59,7 @@ struct EmojiPickerView: View {
                 ForEach(model.categories) { category in
                     let selected = model.selectedCategoryID == category.id
                     Button {
-                        model.selectedCategoryID = category.id
+                        model.selectCategory(category.id)
                     } label: {
                         Text(category.symbol)
                             .font(.system(size: 16))
@@ -69,6 +71,8 @@ struct EmojiPickerView: View {
                     }
                     .buttonStyle(.plain)
                     .help(category.name)
+                    .accessibilityLabel(category.name)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 10)

@@ -112,7 +112,7 @@ private struct GeneralSettingsTab: View {
                 }
                 Toggle("Show the menu bar icon", isOn: $settings.showsMenuBarIcon)
                 if !settings.showsMenuBarIcon {
-                    Text("With the icon hidden, use \(settings.openHistoryHotkey.displayString) to open the history.")
+                    Text("With the icon hidden, use \(settings.openHistoryHotkey.displayString) to open the history. To get back to these settings, open ClipboardX again from Applications.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -166,12 +166,13 @@ private struct ShortcutSettingsTab: View {
             Section {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     shortcutRow("↑ ↓", "Move through the list")
-                    shortcutRow("← →", "Move the search caret")
+                    shortcutRow("← →", "Move the search caret; in Emoji, move through the grid")
                     shortcutRow("⏎", "Paste the selected item")
                     shortcutRow("⌥⏎", "Paste without formatting")
                     shortcutRow("⌘1 – ⌘9", "Paste that row directly")
                     shortcutRow("⌘P", "Pin or unpin the selected item")
                     shortcutRow("⌘⌫", "Delete the selected item")
+                    shortcutRow("⌃1  ⌃2", "Switch between Clipboard and Emoji")
                     shortcutRow("esc", "Clear the search, then close")
                 }
             } header: {
@@ -201,6 +202,7 @@ private struct StorageSettingsTab: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: HistoryStore
     @ObservedObject var bridge: SettingsBridge
+    @State private var isConfirmingClearAll = false
 
     var body: some View {
         Form {
@@ -216,7 +218,16 @@ private struct StorageSettingsTab: View {
             Section {
                 Button("Clear unpinned history") { bridge.clearHistory(true) }
                 Button("Clear everything, including pinned items", role: .destructive) {
-                    bridge.clearHistory(false)
+                    isConfirmingClearAll = true
+                }
+                .confirmationDialog(
+                    "Clear everything, including pinned items?",
+                    isPresented: $isConfirmingClearAll
+                ) {
+                    Button("Clear Everything", role: .destructive) { bridge.clearHistory(false) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This cannot be undone.")
                 }
             } header: {
                 Text("Clear")

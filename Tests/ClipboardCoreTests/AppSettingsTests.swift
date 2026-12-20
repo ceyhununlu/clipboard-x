@@ -169,4 +169,40 @@ struct AppSettingsTests {
         let settings = AppSettings(store: store)
         #expect(settings.openHistoryHotkey == .openHistoryDefault)
     }
+
+    // MARK: - String-typed values (launch arguments, `defaults write` without a type)
+
+    @Test("booleans given as strings are honoured, the way launch arguments deliver them")
+    func booleanStringsAreRead() {
+        let store = InMemoryKeyValueStore([
+            "autoPaste": "NO",
+            "captureImages": "false",
+            "showsMenuBarIcon": "0",
+            "dismissedAccessibilityPrompt": "YES",
+            "launchAtLogin": "true",
+            "pastePlainTextEnabled": "1",
+        ])
+        let settings = AppSettings(store: store)
+
+        #expect(settings.autoPaste == false)
+        #expect(settings.captureImages == false)
+        #expect(settings.showsMenuBarIcon == false)
+        #expect(settings.dismissedAccessibilityPrompt == true)
+        #expect(settings.launchAtLogin == true)
+        #expect(settings.isPastePlainTextEnabled == true)
+    }
+
+    @Test("an unrecognisable boolean string falls back to the default")
+    func garbageBooleanFallsBack() {
+        let settings = AppSettings(store: InMemoryKeyValueStore(["autoPaste": "maybe"]))
+        #expect(settings.autoPaste == true)
+    }
+
+    @Test("maxItems given as a string is parsed and still clamped")
+    func maxItemsStringIsRead() {
+        #expect(AppSettings(store: InMemoryKeyValueStore(["maxItems": "40"])).maxItems == 40)
+        #expect(AppSettings(store: InMemoryKeyValueStore(["maxItems": "9999"])).maxItems == 200)
+        #expect(AppSettings(store: InMemoryKeyValueStore(["maxItems": "lots"])).maxItems == AppSettings.defaultMaxItems)
+    }
 }
+

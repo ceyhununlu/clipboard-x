@@ -9,24 +9,61 @@
 #                    unset or "-"  → ad-hoc (default for local / unsigned CI)
 #                    auto          → first valid Apple Development identity
 #                    <name>        → exact identity (CI uses Developer ID Application)
-#   VERSION        marketing version          (default: 1.0.0)
+#   VERSION        marketing version          (default: from .release-please-manifest.json)
 #   BUILD_NUMBER   bundle version             (default: 1)
 #   ENTITLEMENTS   path to entitlements plist (optional; used with real identities)
+#   DEV            1 to build "ClipboardX Dev.app": a side-by-side development
+#                  copy with its own bundle id, preferences, storage folder and
+#                  no auto-updater, so it can run next to an installed release
+#                  without sharing anything. Defaults to a native debug build.
+#   OUT_DIR        where the bundle is assembled (default: <repo>/build)
+#   REQUIRE_UNIVERSAL  1 to fail instead of falling back to a single-arch
+#                  binary when the other slice cannot be built (CI sets this,
+#                  so a release is never published as "universal" when it isn't).
+#
+# For Scripts/update-rehearsal.sh only (all require DEV=1):
+#   DEV_NAME / DEV_BUNDLE_ID          a differently named throwaway copy
+#   SU_FEED_URL / SU_PUBLIC_ED_KEY    give that copy an updater pointed at a
+#                                     local test feed with a throwaway key
 #
 # Certificates are NEVER read from the repo. CI imports them from GitHub secrets
 # into a temporary keychain before invoking this script with IDENTITY set.
 
 set -euo pipefail
 
+# APP_NAME is the SwiftPM product; DISPLAY_NAME is the bundle the user sees.
 APP_NAME="ClipboardX"
-BUNDLE_ID="com.ceyhununlu.clipboardx"
-CONFIGURATION="${CONFIGURATION:-release}"
-UNIVERSAL="${UNIVERSAL:-1}"
-VERSION="${VERSION:-1.0.0}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEV="${DEV:-0}"
+if [[ "$DEV" == "1" ]]; then
+  DISPLAY_NAME="${DEV_NAME:-ClipboardX Dev}"
+  BUNDLE_ID="${DEV_BUNDLE_ID:-com.ceyhununlu.clipboardx.dev}"
+  CONFIGURATION="${CONFIGURATION:-debug}"
+  UNIVERSAL="${UNIVERSAL:-0}"
+else
+  DISPLAY_NAME="$APP_NAME"
+  BUNDLE_ID="com.ceyhununlu.clipboardx"
+  CONFIGURATION="${CONFIGURATION:-release}"
+  UNIVERSAL="${UNIVERSAL:-1}"
+fi
+REQUIRE_UNIVERSAL="${REQUIRE_UNIVERSAL:-0}"
+# Release Please owns the version; reading it keeps local builds honest.
+MANIFEST_VERSION="$(sed -n 's/.*"\.": *"\([^"]*\)".*/\1/p' "$ROOT/.release-please-manifest.json" 2>/dev/null || true)"
+VERSION="${VERSION:-${MANIFEST_VERSION:-0.0.0}}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 DEPLOYMENT_TARGET="15.0"
-SU_FEED_URL="https://github.com/ceyhununlu/clipboard-x/releases/latest/download/appcast.xml"
-SU_PUBLIC_ED_KEY="856Nep5BQKkM2FvuT8qc2qPrX1ZL5Jj12dZPUg7C2eA="
+RELEASE_FEED_URL="https://github.com/ceyhununlu/clipboard-x/releases/latest/download/appcast.xml"
+RELEASE_PUBLIC_ED_KEY="856Nep5BQKkM2FvuT8qc2qPrX1ZL5Jj12dZPUg7C2eA="
+if [[ "$DEV" == "1" ]]; then
+  # A dev copy has no updater unless a test feed is supplied; it must never
+  # follow the real feed, or a release would replace it.
+  SU_FEED_URL="${SU_FEED_URL:-}"
+  SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
+else
+  # A release always uses the real feed and key, whatever the environment says.
+  SU_FEED_URL="$RELEASE_FEED_URL"
+  SU_PUBLIC_ED_KEY="$RELEASE_PUBLIC_ED_KEY"
+fi
 
 pick_identity() {
   local requested="${IDENTITY:--}"
@@ -57,46 +94,78 @@ pick_identity() {
 
 IDENTITY="$(pick_identity)"
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$ROOT/build"
-APP="$OUT/$APP_NAME.app"
+OUT="${OUT_DIR:-$ROOT/build}"
+APP="$OUT/$DISPLAY_NAME.app"
 CONTENTS="$APP/Contents"
 ENTITLEMENTS="${ENTITLEMENTS:-$ROOT/Resources/ClipboardX.entitlements}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$1"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$1" >&2; }
 
-binary_for_triple() {
-  local triple="$1"
-  swift build \
+SLICE_DIR="$OUT/slices"
+rm -rf "$SLICE_DIR"
+mkdir -p "$SLICE_DIR"
+
+# Builds one architecture and copies its binary to $SLICE_DIR/<arch>.
+#
+# The copy is what makes a universal build possible on every toolchain: older
+# SwiftPM writes each triple to its own .build/<triple>/ directory, but newer
+# ones put every triple in the same products directory, so the second build
+# overwrites the first before lipo can combine them.
+build_slice() {
+  local arch="$1"
+  local triple="$arch-apple-macosx$DEPLOYMENT_TARGET"
+  local log_file="$SLICE_DIR/build-$arch.log"
+  local bin_dir
+  if ! swift build \
     --package-path "$ROOT" \
     --configuration "$CONFIGURATION" \
     --triple "$triple" \
-    --product "$APP_NAME" >/dev/null
-  swift build \
-    --package-path "$ROOT" \
-    --configuration "$CONFIGURATION" \
-    --triple "$triple" \
-    --show-bin-path
+    --product "$APP_NAME" >"$log_file" 2>&1; then
+    return 1
+  fi
+  bin_dir="$(
+    swift build \
+      --package-path "$ROOT" \
+      --configuration "$CONFIGURATION" \
+      --triple "$triple" \
+      --show-bin-path 2>>"$log_file"
+  )" || return 1
+  cp "$bin_dir/$APP_NAME" "$SLICE_DIR/$arch" || return 1
+  # A slice that is not the architecture it claims would make lipo fail later
+  # with a far less obvious message.
+  [[ "$(lipo -archs "$SLICE_DIR/$arch" 2>/dev/null)" == "$arch" ]]
 }
 
-log "Building $APP_NAME ($CONFIGURATION)"
+slice_failed() {
+  local arch="$1"
+  echo "error: could not build the $arch slice. Last lines of the build log:" >&2
+  tail -n 20 "$SLICE_DIR/build-$arch.log" >&2 || true
+}
+
+log "Building $DISPLAY_NAME ($CONFIGURATION)"
 NATIVE_ARCH="$(uname -m)"
-NATIVE_TRIPLE="$NATIVE_ARCH-apple-macosx$DEPLOYMENT_TARGET"
-NATIVE_BIN_DIR="$(binary_for_triple "$NATIVE_TRIPLE")"
-SLICES=("$NATIVE_BIN_DIR/$APP_NAME")
+if ! build_slice "$NATIVE_ARCH"; then
+  slice_failed "$NATIVE_ARCH"
+  exit 1
+fi
+SLICES=("$SLICE_DIR/$NATIVE_ARCH")
 
 if [[ "$UNIVERSAL" == "1" ]]; then
   if [[ "$NATIVE_ARCH" == "arm64" ]]; then
-    OTHER_TRIPLE="x86_64-apple-macosx$DEPLOYMENT_TARGET"
+    OTHER_ARCH="x86_64"
   else
-    OTHER_TRIPLE="arm64-apple-macosx$DEPLOYMENT_TARGET"
+    OTHER_ARCH="arm64"
   fi
-  log "Building $OTHER_TRIPLE slice"
-  if OTHER_BIN_DIR="$(binary_for_triple "$OTHER_TRIPLE" 2>/dev/null)"; then
-    SLICES+=("$OTHER_BIN_DIR/$APP_NAME")
+  log "Building $OTHER_ARCH slice"
+  if build_slice "$OTHER_ARCH"; then
+    SLICES+=("$SLICE_DIR/$OTHER_ARCH")
+  elif [[ "$REQUIRE_UNIVERSAL" == "1" ]]; then
+    slice_failed "$OTHER_ARCH"
+    echo "       REQUIRE_UNIVERSAL=1, so not falling back to a $NATIVE_ARCH-only binary." >&2
+    exit 1
   else
-    warn "Could not build $OTHER_TRIPLE; shipping a $NATIVE_ARCH-only binary."
+    warn "Could not build the $OTHER_ARCH slice; shipping a $NATIVE_ARCH-only binary."
   fi
 fi
 
@@ -104,19 +173,23 @@ log "Assembling bundle"
 rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$CONTENTS/Frameworks"
 
+# The executable carries the bundle's name, so the dev copy is a distinct
+# process: `pkill -x ClipboardX` never touches "ClipboardX Dev" or vice versa.
+EXECUTABLE="$CONTENTS/MacOS/$DISPLAY_NAME"
 if [[ ${#SLICES[@]} -gt 1 ]]; then
-  lipo -create "${SLICES[@]}" -output "$CONTENTS/MacOS/$APP_NAME"
+  lipo -create "${SLICES[@]}" -output "$EXECUTABLE"
 else
-  cp "${SLICES[0]}" "$CONTENTS/MacOS/$APP_NAME"
+  cp "${SLICES[0]}" "$EXECUTABLE"
 fi
-chmod +x "$CONTENTS/MacOS/$APP_NAME"
+chmod +x "$EXECUTABLE"
+rm -rf "$SLICE_DIR"
 
 # Embed Sparkle (SPM binary XCFramework → universal macOS slice).
 SPARKLE_SRC="$(
   find "$ROOT/.build" -path '*/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework' -type d 2>/dev/null | head -1
 )"
 if [[ -z "$SPARKLE_SRC" ]]; then
-  SPARKLE_SRC="$(find "$ROOT/.build" -path '*/release/Sparkle.framework' -type d 2>/dev/null | head -1)"
+  SPARKLE_SRC="$(find "$ROOT/.build" -path "*/$CONFIGURATION/Sparkle.framework" -type d 2>/dev/null | head -1)"
 fi
 if [[ -z "$SPARKLE_SRC" ]]; then
   echo "error: Sparkle.framework not found under .build — did swift build run?" >&2
@@ -124,12 +197,46 @@ if [[ -z "$SPARKLE_SRC" ]]; then
 fi
 log "Embedding Sparkle from $SPARKLE_SRC"
 ditto "$SPARKLE_SRC" "$CONTENTS/Frameworks/Sparkle.framework"
-install_name_tool -add_rpath @executable_path/../Frameworks "$CONTENTS/MacOS/$APP_NAME" 2>/dev/null || true
+install_name_tool -add_rpath @executable_path/../Frameworks "$EXECUTABLE" 2>/dev/null || true
 
 log "Rendering icon"
 swift "$ROOT/Scripts/make-icon.swift" "$OUT/AppIcon.iconset" >/dev/null
 iconutil --convert icns "$OUT/AppIcon.iconset" --output "$CONTENTS/Resources/AppIcon.icns"
 rm -rf "$OUT/AppIcon.iconset"
+
+UPDATER_PLIST_KEYS="	<key>SUFeedURL</key>
+	<string>$SU_FEED_URL</string>
+	<key>SUPublicEDKey</key>
+	<string>$SU_PUBLIC_ED_KEY</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>3600</integer>"
+
+if [[ "$DEV" == "1" ]]; then
+  # Its history lives in its own Application Support folder. No SUFeedURL
+  # means the app starts no updater, so a dev copy is never replaced by a
+  # release.
+  EXTRA_PLIST_KEYS="	<key>ClipboardXStorageDirectory</key>
+	<string>$DISPLAY_NAME</string>"
+  if [[ -n "$SU_FEED_URL" && -n "$SU_PUBLIC_ED_KEY" ]]; then
+    EXTRA_PLIST_KEYS+="
+$UPDATER_PLIST_KEYS"
+    if [[ "$SU_FEED_URL" == http://* ]]; then
+      # The rehearsal serves its feed from this machine over plain HTTP.
+      EXTRA_PLIST_KEYS+="
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>"
+    fi
+  fi
+else
+  EXTRA_PLIST_KEYS="$UPDATER_PLIST_KEYS"
+fi
 
 cat >"$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -139,9 +246,9 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>$APP_NAME</string>
+	<string>$DISPLAY_NAME</string>
 	<key>CFBundleExecutable</key>
-	<string>$APP_NAME</string>
+	<string>$DISPLAY_NAME</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
@@ -149,7 +256,7 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$APP_NAME</string>
+	<string>$DISPLAY_NAME</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -172,16 +279,7 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
-	<key>SUFeedURL</key>
-	<string>$SU_FEED_URL</string>
-	<key>SUPublicEDKey</key>
-	<string>$SU_PUBLIC_ED_KEY</string>
-	<key>SUEnableAutomaticChecks</key>
-	<true/>
-	<key>SUAutomaticallyUpdate</key>
-	<true/>
-	<key>SUScheduledCheckInterval</key>
-	<integer>3600</integer>
+$EXTRA_PLIST_KEYS
 </dict>
 </plist>
 PLIST
@@ -215,6 +313,22 @@ sign_one "$CONTENTS/Frameworks/Sparkle.framework"
 sign_one "$APP"
 codesign --verify --deep --strict "$APP"
 
+if [[ "$DEV" == "1" ]]; then
+  # macOS lets two apps register the same global shortcut, and both then fire.
+  # Unless the dev copy already has shortcuts of its own, give it ⌃⇧⌘V (open
+  # history) and ⌃⌥⌘V (paste as plain text) so it never doubles up with an
+  # installed ClipboardX. Done here so every way of building the dev copy —
+  # make dev, make smoke, this script — gets it.
+  # (A KeyCombo is stored as JSON; modifiers: control 1, option 2, shift 4, command 8.)
+  dev_default_hotkey() {
+    local key="$1" json="$2"
+    defaults read "$BUNDLE_ID" "$key" >/dev/null 2>&1 \
+      || defaults write "$BUNDLE_ID" "$key" -data "$(printf '%s' "$json" | xxd -p | tr -d '\n')"
+  }
+  dev_default_hotkey openHistoryHotkey '{"keyCode":9,"modifiers":13}'
+  dev_default_hotkey pastePlainTextHotkey '{"keyCode":9,"modifiers":11}'
+fi
+
 log "Built $APP"
-lipo -archs "$CONTENTS/MacOS/$APP_NAME" | sed 's/^/    architectures: /'
+lipo -archs "$EXECUTABLE" | sed 's/^/    architectures: /'
 du -sh "$APP" | sed 's/^/    size: /'

@@ -41,7 +41,7 @@ final class ShortcutRecorderView: NSView {
         didSet { refresh() }
     }
 
-    private var isRecording = false {
+    private(set) var isRecording = false {
         didSet { refresh() }
     }
 
@@ -78,8 +78,29 @@ final class ShortcutRecorderView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        startRecording()
+    }
+
+    private func startRecording() {
         window?.makeFirstResponder(self)
         isRecording = true
+    }
+
+    // MARK: - Accessibility
+
+    // A custom view is invisible to VoiceOver and other assistive tech unless
+    // it says what it is and how to operate it.
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityHelp() -> String? {
+        "Press, then type the shortcut you want. Escape cancels."
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        startRecording()
+        return true
     }
 
     override func resignFirstResponder() -> Bool {
@@ -116,8 +137,21 @@ final class ShortcutRecorderView: NSView {
             cocoaModifierFlags: event.modifierFlags
                 .intersection(.deviceIndependentFlagsMask).rawValue
         )
-        guard candidate.isValid else { return false }
+        return record(candidate)
+    }
 
+    /// Accepts `candidate` as the recorded shortcut. Returns false, and keeps
+    /// recording, when it is not a usable global shortcut.
+    ///
+    /// Also the entry point for a combination that is already a registered
+    /// global hotkey: the system delivers those to the hotkey handler and never
+    /// to this view, so the app hands them over (see
+    /// `ClipboardXApp.forwardToShortcutRecorder`). Without that, the shortcut
+    /// would fire instead of being recorded, and two shortcuts could never be
+    /// swapped.
+    @discardableResult
+    func record(_ candidate: KeyCombo) -> Bool {
+        guard isRecording, candidate.isValid else { return false }
         combo = candidate
         onChange(candidate)
         isRecording = false

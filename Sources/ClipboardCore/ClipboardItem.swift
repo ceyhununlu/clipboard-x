@@ -14,7 +14,7 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
     public var fingerprint: String
     /// Single-line, length-capped text drawn in the row.
     public var previewText: String
-    /// Lowercased text the search filter matches against.
+    /// Folded text (see `SearchFolding`) the search filter matches against.
     public var searchText: String
     public var byteCount: Int
     /// Full plain text, UTF-8 (`.txt`). Present for text and rich text.
@@ -70,20 +70,39 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
 public enum ClipboardPreview {
     /// Collapses whitespace runs into single spaces and caps the length so that
     /// pasting a whole file does not produce a giant row.
+    ///
+    /// The scan stops as soon as the limit is reached, so the cost depends on
+    /// `limit` rather than on the size of the copy: this runs on the main
+    /// thread for every clipboard change, including multi-megabyte ones.
     public static func text(from raw: String, limit: Int = ClipboardItem.previewCharacterLimit) -> String {
-        let collapsed = raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        if collapsed.count <= limit {
-            return collapsed
+        var result = ""
+        var count = 0
+        var pendingSeparator = false
+
+        for character in raw {
+            if character.isWhitespace {
+                // Leading whitespace is dropped; a run elsewhere becomes one
+                // space, but only once more content follows it.
+                pendingSeparator = count > 0
+                continue
+            }
+            if pendingSeparator {
+                guard count < limit else { return result + "…" }
+                result.append(" ")
+                count += 1
+                pendingSeparator = false
+            }
+            guard count < limit else { return result + "…" }
+            result.append(character)
+            count += 1
         }
-        return String(collapsed.prefix(limit)) + "…"
+        return result
     }
 
-    /// The text the filter searches. Capped far above the preview limit so long
-    /// snippets remain findable without keeping megabytes in the index.
+    /// The text the filter searches, folded for case- and diacritic-insensitive
+    /// matching. Capped far above the preview limit so long snippets remain
+    /// findable without keeping megabytes in the index.
     public static func searchText(from raw: String, limit: Int = 4_000) -> String {
-        String(raw.prefix(limit)).lowercased()
+        SearchFolding.fold(String(raw.prefix(limit)))
     }
 }

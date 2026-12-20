@@ -10,8 +10,13 @@ public struct AppPaths: Sendable {
         self.supportDirectory = supportDirectory
     }
 
-    /// `~/Library/Application Support/ClipboardX`
-    public static func standard(fileManager: FileManager = .default) throws -> AppPaths {
+    /// `~/Library/Application Support/ClipboardX`, or a sibling folder when a
+    /// build names its own (the side-by-side dev copy does, so it never shares
+    /// a history file with an installed release).
+    public static func standard(
+        directoryName: String = AppPaths.directoryName,
+        fileManager: FileManager = .default
+    ) throws -> AppPaths {
         let base = try fileManager.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,

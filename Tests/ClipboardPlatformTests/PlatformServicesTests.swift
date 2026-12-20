@@ -100,14 +100,15 @@ struct PasterTests {
         let (native, _, paster) = makePaster()
         defer { native.releaseGlobally() }
         var wroteNotifications = 0
-        var pasted: Bool?
+        var outcome: PasteOutcome?
         paster.onPasteboardWrite = { wroteNotifications += 1 }
 
-        paster.deliver(.text("delivered"), plainTextOnly: false, autoPaste: false) { pasted = $0 }
+        paster.deliver(.text("delivered"), plainTextOnly: false, autoPaste: false) { outcome = $0 }
 
         #expect(native.string(forType: .string) == "delivered")
         #expect(wroteNotifications == 1)
-        #expect(pasted == false)
+        #expect(outcome == .copiedOnly(.autoPasteOff))
+        #expect(outcome?.didPaste == false)
     }
 
     @Test("Plain-text delivery drops the formatting")
@@ -141,6 +142,46 @@ struct PasterTests {
         #expect(native.data(forType: .png) == Data([0x89, 0x50]))
     }
 
+    @Test("Without auto-paste a missing Accessibility grant is never reported")
+    func noPermissionReportWithoutAutoPaste() {
+        let (native, _, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var reports = 0
+        paster.onPermissionMissing = { reports += 1 }
+
+        paster.deliver(.text("copy only"), plainTextOnly: false, autoPaste: false, completion: nil)
+
+        #expect(reports == 0)
+    }
+
+    // Only meaningful (and only safe) while the test process is untrusted: a
+    // trusted process would go on to post a real ⌘V to the frontmost app.
+    @Test(
+        "Auto-paste without Accessibility copies, reports once, and never blocks on an alert",
+        .enabled(if: !AXIsProcessTrusted())
+    )
+    func autoPasteWithoutPermissionReportsInsteadOfPrompting() {
+        let (native, _, paster) = makePaster()
+        defer { native.releaseGlobally() }
+        var reports = 0
+        var outcome: PasteOutcome?
+        paster.onPermissionMissing = { reports += 1 }
+
+        paster.deliver(.text("still copied"), plainTextOnly: false, autoPaste: true) { outcome = $0 }
+
+        #expect(native.string(forType: .string) == "still copied")
+        #expect(outcome == .copiedOnly(.accessibilityNotGranted))
+        #expect(reports == 1)
+    }
+
+    @Test("Only a confirmed paste counts as pasted")
+    func outcomeDidPaste() {
+        #expect(PasteOutcome.pasted.didPaste)
+        #expect(!PasteOutcome.postedUnconfirmed.didPaste)
+        #expect(!PasteOutcome.copiedOnly(.autoPasteOff).didPaste)
+        #expect(!PasteOutcome.copiedOnly(.noTargetApp).didPaste)
+    }
+
     @Test("A missing completion handler is not required")
     func deliverWithoutCompletion() {
         let (native, pasteboard, paster) = makePaster()
@@ -152,9 +193,74 @@ struct PasterTests {
     }
 }
 
+/// Stands in for `SMAppService`: a status plus scripted register/unregister.
+private final class FakeLoginItemService: LoginItemService {
+    var status: LoginItemServiceStatus
+    var registerError: Error?
+    /// The status a successful `register()` leaves behind.
+    var statusAfterRegister: LoginItemServiceStatus = .enabled
+    /// The status a failed `register()` leaves behind.
+    var statusAfterFailedRegister: LoginItemServiceStatus?
+    private(set) var registerCalls = 0
+    private(set) var unregisterCalls = 0
+
+    init(status: LoginItemServiceStatus) { self.status = status }
+
+    func register() throws {
+        registerCalls += 1
+        if let registerError {
+            if let statusAfterFailedRegister { status = statusAfterFailedRegister }
+            throw registerError
+        }
+        status = statusAfterRegister
+    }
+
+    func unregister() throws {
+        unregisterCalls += 1
+        status = .notRegistered
+    }
+}
+
+private struct RegistrationRefused: Error {}
+
 @Suite("LoginItemManager")
 @MainActor
 struct LoginItemManagerTests {
+    /// A manager that believes it runs from an app bundle, with a fake system
+    /// service and a throwaway LaunchAgents directory.
+    private final class Rig {
+        let service: FakeLoginItemService
+        let agentDirectory: URL
+        var launchctlCalls: [[String]] = []
+        private(set) var manager: LoginItemManager!
+
+        @MainActor
+        init(status: LoginItemServiceStatus) {
+            service = FakeLoginItemService(status: status)
+            agentDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ClipboardX-LoginItemTests-\(UUID().uuidString)", isDirectory: true)
+            manager = LoginItemManager(
+                bundleURL: URL(fileURLWithPath: "/Applications/ClipboardX.app"),
+                service: service,
+                agentDirectory: agentDirectory,
+                runLaunchctl: { [unowned self] in self.launchctlCalls.append($0) }
+            )
+        }
+
+        var agentPlist: URL {
+            agentDirectory.appendingPathComponent("\(LoginItemManager.agentLabel).plist")
+        }
+
+        var agentExists: Bool { FileManager.default.fileExists(atPath: agentPlist.path) }
+
+        func plantAgent() throws {
+            try FileManager.default.createDirectory(at: agentDirectory, withIntermediateDirectories: true)
+            try Data("stale".utf8).write(to: agentPlist)
+        }
+
+        func cleanUp() { try? FileManager.default.removeItem(at: agentDirectory) }
+    }
+
     @Test("Outside an app bundle the feature reports itself unavailable")
     func unavailableUnderSwiftTest() {
         let manager = LoginItemManager()
@@ -179,6 +285,154 @@ struct LoginItemManagerTests {
     @Test("Every error explains itself to the user")
     func errorDescriptions() {
         #expect(LoginItemError.unavailable.errorDescription?.isEmpty == false)
+        #expect(LoginItemError.requiresApproval.errorDescription?.isEmpty == false)
         #expect(LoginItemError.serviceFailed("no").errorDescription?.isEmpty == false)
+    }
+
+    @Test("A build the system can register uses the system login item, with no LaunchAgent")
+    func enablingRegistersWithTheSystem() throws {
+        let rig = Rig(status: .notRegistered)
+        defer { rig.cleanUp() }
+
+        try rig.manager.setEnabled(true)
+
+        #expect(rig.service.registerCalls == 1)
+        #expect(rig.manager.isEnabled)
+        #expect(rig.manager.statusDescription == "Enabled")
+        #expect(!rig.agentExists)
+        #expect(rig.launchctlCalls.isEmpty)
+    }
+
+    @Test("A build the system cannot see falls back to a LaunchAgent that opens the app")
+    func enablingFallsBackToLaunchAgent() throws {
+        let rig = Rig(status: .notFound)
+        defer { rig.cleanUp() }
+
+        try rig.manager.setEnabled(true)
+
+        #expect(rig.service.registerCalls == 0)
+        #expect(rig.manager.isEnabled)
+        #expect(rig.manager.statusDescription == "Enabled (LaunchAgent)")
+        let plist = try #require(
+            PropertyListSerialization.propertyList(from: Data(contentsOf: rig.agentPlist), format: nil)
+                as? [String: Any]
+        )
+        #expect(plist["Label"] as? String == LoginItemManager.agentLabel)
+        #expect(plist["ProgramArguments"] as? [String] == ["/usr/bin/open", "-a", "/Applications/ClipboardX.app"])
+        #expect(plist["RunAtLoad"] as? Bool == true)
+        #expect(rig.launchctlCalls == [["load", "-w", rig.agentPlist.path]])
+    }
+
+    @Test("A refused registration also falls back to the LaunchAgent")
+    func refusedRegistrationFallsBack() throws {
+        let rig = Rig(status: .notRegistered)
+        defer { rig.cleanUp() }
+        rig.service.registerError = RegistrationRefused()
+
+        try rig.manager.setEnabled(true)
+
+        #expect(rig.agentExists)
+        #expect(rig.manager.isEnabled)
+    }
+
+    @Test("A login item the user switched off in System Settings is not routed around")
+    func userDenialIsRespected() {
+        let rig = Rig(status: .requiresApproval)
+        defer { rig.cleanUp() }
+
+        #expect(throws: LoginItemError.requiresApproval) {
+            try rig.manager.setEnabled(true)
+        }
+        #expect(!rig.agentExists)
+        #expect(rig.manager.isEnabled == false)
+        #expect(rig.manager.statusDescription.contains("Login Items"))
+    }
+
+    @Test("Registration that ends up waiting for approval reports it and installs nothing")
+    func registrationPendingApproval() {
+        let denied = Rig(status: .notRegistered)
+        defer { denied.cleanUp() }
+        denied.service.registerError = RegistrationRefused()
+        denied.service.statusAfterFailedRegister = .requiresApproval
+        #expect(throws: LoginItemError.requiresApproval) { try denied.manager.setEnabled(true) }
+        #expect(!denied.agentExists)
+
+        let pending = Rig(status: .notRegistered)
+        defer { pending.cleanUp() }
+        pending.service.statusAfterRegister = .requiresApproval
+        #expect(throws: LoginItemError.requiresApproval) { try pending.manager.setEnabled(true) }
+        #expect(!pending.agentExists)
+    }
+
+    @Test("A LaunchAgent counts as enabled even when the system service is usable")
+    func agentIsVisibleAlongsideAUsableService() throws {
+        // Otherwise the toggle reads "off" while the app still opens at login,
+        // and switching it off never removes the agent.
+        let rig = Rig(status: .notRegistered)
+        defer { rig.cleanUp() }
+        try rig.plantAgent()
+
+        #expect(rig.manager.isEnabled)
+        #expect(rig.manager.statusDescription == "Enabled (LaunchAgent)")
+
+        try rig.manager.setEnabled(false)
+
+        #expect(!rig.agentExists)
+        #expect(rig.manager.isEnabled == false)
+        #expect(rig.manager.statusDescription == "Off")
+        #expect(rig.launchctlCalls == [["unload", "-w", rig.agentPlist.path]])
+    }
+
+    @Test("Disabling unregisters from the system and removes any LaunchAgent")
+    func disablingClearsBothPaths() throws {
+        let rig = Rig(status: .enabled)
+        defer { rig.cleanUp() }
+        try rig.plantAgent()
+
+        try rig.manager.setEnabled(false)
+
+        #expect(rig.service.unregisterCalls == 1)
+        #expect(!rig.agentExists)
+        #expect(rig.manager.isEnabled == false)
+    }
+
+    @Test("A LaunchAgent left next to an active system login item is removed at launch")
+    func redundantAgentIsRemoved() throws {
+        let rig = Rig(status: .enabled)
+        defer { rig.cleanUp() }
+        try rig.plantAgent()
+
+        rig.manager.removeRedundantAgent()
+
+        #expect(!rig.agentExists)
+        #expect(rig.manager.isEnabled)
+        #expect(rig.service.unregisterCalls == 0)
+    }
+
+    @Test("A LaunchAgent that is the only login mechanism is left alone at launch")
+    func soleAgentIsKept() throws {
+        for status in [LoginItemServiceStatus.notFound, .notRegistered, .requiresApproval] {
+            let rig = Rig(status: status)
+            defer { rig.cleanUp() }
+            try rig.plantAgent()
+
+            rig.manager.removeRedundantAgent()
+
+            #expect(rig.agentExists, "status: \(status)")
+            #expect(rig.launchctlCalls.isEmpty)
+        }
+    }
+
+    @Test("Enabling when the system item is already on drops a leftover LaunchAgent")
+    func enablingRemovesDuplicateAgent() throws {
+        let rig = Rig(status: .enabled)
+        defer { rig.cleanUp() }
+        try rig.plantAgent()
+
+        try rig.manager.setEnabled(true)
+
+        #expect(rig.service.registerCalls == 0)
+        #expect(!rig.agentExists)
+        #expect(rig.manager.statusDescription == "Enabled")
     }
 }

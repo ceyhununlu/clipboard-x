@@ -5,12 +5,17 @@ import Foundation
 
 /// Where the history panel should be anchored, and how confident we are about it.
 ///
-/// The cases are ordered by quality: an exact caret rect is ideal, the focused
-/// control's frame is acceptable, the pointer is a guess, and `unavailable`
-/// means the panel has to fall back to the middle of the screen.
+/// The cases are ordered by quality: an exact caret rect is ideal, a focused
+/// field's frame is acceptable, a large focused area or the pointer is a
+/// guess, and `unavailable` means the panel has to fall back to the middle of
+/// the screen.
 public enum CaretLocation: Equatable, Sendable {
     case caret(CGRect)
+    /// A focused control small enough to be a text field.
     case focusedElement(CGRect)
+    /// A focused editor, terminal or web view that would not say where its
+    /// text cursor is. Its frame is far too big to hang the panel under.
+    case focusedArea(CGRect)
     case mouse(CGPoint)
     case unavailable
 
@@ -18,6 +23,8 @@ public enum CaretLocation: Equatable, Sendable {
         switch self {
         case .caret(let rect), .focusedElement(let rect):
             return .belowRect(rect)
+        case .focusedArea(let rect):
+            return .centeredIn(rect)
         case .mouse(let point):
             return .atPoint(point)
         case .unavailable:
@@ -38,7 +45,36 @@ public final class CaretLocator {
     /// healthy app and short enough that a hung one is not noticeable.
     private static let messagingTimeout: Float = 0.2
 
-    public init() {}
+    /// A timeout set on one element applies to that element only; every other
+    /// element falls back to the process-wide default, which is several
+    /// seconds. Setting it on the system-wide element makes it the default for
+    /// all of them, so the caret queries on the focused element are bounded
+    /// too. This matters beyond appearance: until the popup is up, keys the
+    /// user presses after the shortcut go to the app underneath.
+    private static let boundAllLookups: Void = {
+        _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeout)
+    }()
+
+    /// Taller than this, a focused element is a text *area* — an editor, a
+    /// terminal, a web page — rather than a field. Terminals and Electron apps
+    /// (VS Code, Cursor, Slack) report such an element but no caret rect.
+    static let largestFieldHeight: CGFloat = 120
+
+    public init() {
+        _ = Self.boundAllLookups
+    }
+
+    /// Where to anchor when only the focused element's frame is known.
+    ///
+    /// Hanging the panel "below" a frame as big as the window pushes it off
+    /// the bottom, flips it above, and finally clamps it into a screen corner
+    /// far from the text. For a large element the pointer, when it is over
+    /// that element, is the better guess; failing that, the element's middle.
+    static func location(forFocusedElement rect: CGRect, pointer: CGPoint?) -> CaretLocation {
+        guard rect.height > largestFieldHeight else { return .focusedElement(rect) }
+        if let pointer, rect.contains(pointer) { return .mouse(pointer) }
+        return .focusedArea(rect)
+    }
 
     public func locate(processIdentifier: pid_t?) -> CaretLocation {
         if AXIsProcessTrusted(), let pid = processIdentifier, pid > 0,
@@ -47,7 +83,7 @@ public final class CaretLocator {
                 return .caret(rect)
             }
             if let rect = elementRect(of: element) {
-                return .focusedElement(rect)
+                return Self.location(forFocusedElement: rect, pointer: pointerLocation())
             }
         }
         if let point = pointerLocation() {

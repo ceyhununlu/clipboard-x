@@ -27,6 +27,10 @@ final class SettingsWindowController {
         window?.performClose(nil)
     }
 
+    var isVisible: Bool {
+        window?.isVisible ?? false
+    }
+
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 520, height: 400),

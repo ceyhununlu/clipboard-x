@@ -16,7 +16,9 @@ final class HistoryPanelController {
     /// `plainTextOnly` is true when the user held Option.
     var onChooseClipboard: ((ClipboardItem, Bool) -> Void)?
     var onChooseEmoji: ((String) -> Void)?
-    var onDismiss: (() -> Void)?
+    /// Called when the popup closes for any reason other than a choice; the
+    /// reason decides whether focus should be handed back (`PanelFocusPolicy`).
+    var onDismiss: ((PanelDismissReason) -> Void)?
 
     private let session: PanelSessionModel
     private var panel: HistoryPanel?
@@ -40,6 +42,11 @@ final class HistoryPanelController {
         panel?.isVisible ?? false
     }
 
+    /// The popup's window number, for events addressed to it.
+    var windowNumber: Int {
+        panel?.windowNumber ?? 0
+    }
+
     // MARK: - Presentation
 
     func show(anchor: PanelAnchor) {
@@ -59,17 +66,20 @@ final class HistoryPanelController {
 
         installKeyMonitor()
         installDismissObservers(for: panel)
-        AppLog.panel.debug("Panel shown in \(self.session.mode.rawValue) mode")
+        AppLog.panel.info("Popup shown in \(self.session.mode.rawValue, privacy: .public) mode")
     }
 
-    func dismiss(reactivate: Bool = true) {
-        guard !isDismissing, let panel else { return }
+    func dismiss(reason: PanelDismissReason = .cancelled) {
+        guard !isDismissing, let panel, panel.isVisible else { return }
         isDismissing = true
         removeKeyMonitor()
         removeDismissObservers()
         panel.orderOut(nil)
         isDismissing = false
-        if reactivate { onDismiss?() }
+        // Why the popup went away is the first thing to know when a paste
+        // "did nothing": a choice hands off, anything else never delivered.
+        AppLog.panel.info("Popup closed: \(String(describing: reason), privacy: .public)")
+        if reason != .handingOff { onDismiss?(reason) }
     }
 
     private func layout(_ panel: HistoryPanel) {
@@ -84,7 +94,7 @@ final class HistoryPanelController {
     private func screenForAnchor() -> NSScreen? {
         let point: CGPoint
         switch anchor {
-        case .belowRect(let rect): point = CGPoint(x: rect.midX, y: rect.midY)
+        case .belowRect(let rect), .centeredIn(let rect): point = CGPoint(x: rect.midX, y: rect.midY)
         case .atPoint(let value): point = value
         case .centered: return NSScreen.main
         }
@@ -138,12 +148,12 @@ final class HistoryPanelController {
     }
 
     private func chooseClipboard(_ item: ClipboardItem, plainTextOnly: Bool) {
-        dismiss(reactivate: false)
+        dismiss(reason: .handingOff)
         onChooseClipboard?(item, plainTextOnly)
     }
 
     private func chooseEmoji(_ emoji: String) {
-        dismiss(reactivate: false)
+        dismiss(reason: .handingOff)
         onChooseEmoji?(emoji)
     }
 
@@ -153,7 +163,7 @@ final class HistoryPanelController {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.isVisible else { return event }
-            return self.handle(event) ? nil : event
+            return self.handleKeyDown(event) ? nil : event
         }
     }
 
@@ -162,16 +172,30 @@ final class HistoryPanelController {
         keyMonitor = nil
     }
 
-    private func handle(_ event: NSEvent) -> Bool {
+    /// Routes one key press. Returns true when the popup consumed it; false
+    /// lets it continue to the focused search field.
+    ///
+    /// Internal rather than private so the routing can be tested with
+    /// synthesized events, without a window server or a real keyboard.
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        // While an input method is composing, Return commits the text and the
+        // arrows pick a candidate; none of that is ours to intercept.
+        if isComposingText { return false }
+
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let command = flags.contains(.command)
 
         let control = flags.contains(.control)
 
         // ⌃1 / ⌃2 switch tabs without stealing ⌘1–⌘9 history shortcuts.
-        if control, !command, let digit = Int(event.charactersIgnoringModifiers ?? ""),
+        if control, !command, let digit = VirtualKey.digit(for: event.keyCode),
            (1...PanelMode.allCases.count).contains(digit) {
             session.mode = PanelMode.allCases[digit - 1]
+            return true
+        }
+
+        if command, event.keyCode == KeyCodes.w {
+            dismiss()
             return true
         }
 
@@ -220,7 +244,7 @@ final class HistoryPanelController {
             break
         }
 
-        if command, let digit = Int(event.charactersIgnoringModifiers ?? ""), digit >= 1, digit <= 9 {
+        if command, let digit = VirtualKey.digit(for: event.keyCode), digit >= 1 {
             if let item = model.item(forNumericShortcut: digit) {
                 chooseClipboard(item, plainTextOnly: flags.contains(.option))
             }
@@ -258,12 +282,13 @@ final class HistoryPanelController {
         case VirtualKey.arrowDown:
             model.moveSelection(rows: 1, columns: 0)
             return true
-        case VirtualKey.arrowLeft:
-            if isSearchFieldFirstResponder { return false }
+        // The search field always holds focus here, so plain ←/→ must drive
+        // the grid or only its first column would be reachable. With a
+        // modifier held they stay text-editing keys (⇧← selects, ⌥← by word).
+        case VirtualKey.arrowLeft where !hasEditingModifier(flags):
             model.moveSelection(rows: 0, columns: -1)
             return true
-        case VirtualKey.arrowRight:
-            if isSearchFieldFirstResponder { return false }
+        case VirtualKey.arrowRight where !hasEditingModifier(flags):
             model.moveSelection(rows: 0, columns: 1)
             return true
         case VirtualKey.returnKey, KeyCodes.keypadEnter:
@@ -290,6 +315,15 @@ final class HistoryPanelController {
         return false
     }
 
+    private func hasEditingModifier(_ flags: NSEvent.ModifierFlags) -> Bool {
+        !flags.intersection([.shift, .option, .command, .control]).isEmpty
+    }
+
+    /// True while an input method has uncommitted (marked) text in the search field.
+    private var isComposingText: Bool {
+        (panel?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+
     private var isSearchFieldFirstResponder: Bool {
         guard let responder = panel?.firstResponder else { return false }
         if responder is NSTextField { return true }
@@ -299,6 +333,7 @@ final class HistoryPanelController {
 
     private enum KeyCodes {
         static let p: UInt16 = 35
+        static let w: UInt16 = 13
         static let keypadEnter: UInt16 = 76
         static let pageUp: UInt16 = 116
         static let pageDown: UInt16 = 121
@@ -313,7 +348,7 @@ final class HistoryPanelController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let frame = self.panel?.frame else { return }
-                if !frame.contains(NSEvent.mouseLocation) { self.dismiss() }
+                if !frame.contains(NSEvent.mouseLocation) { self.dismiss(reason: .focusLost) }
             }
         }
 
@@ -324,7 +359,7 @@ final class HistoryPanelController {
                 object: panel,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismiss() }
+                MainActor.assumeIsolated { self?.dismiss(reason: .focusLost) }
             }
         )
         observers.append(
@@ -333,7 +368,7 @@ final class HistoryPanelController {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismiss() }
+                MainActor.assumeIsolated { self?.dismiss(reason: .appDeactivated) }
             }
         )
     }

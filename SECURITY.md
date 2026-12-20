@@ -5,10 +5,17 @@
 - Clipboard history is stored **only on your Mac** under
   `~/Library/Application Support/ClipboardX/`.
 - Preferences live in `UserDefaults` for `com.ceyhununlu.clipboardx`.
-- The app has **no network client**: it does not phone home, sync, or upload
-  clipboard contents.
+- Clipboard contents are **never sent anywhere**: there is no sync, upload or
+  telemetry. The only network access is the update check, which downloads the
+  release feed and new versions from this repository's GitHub Releases.
 - History is stored **unencrypted** (same trade-off as Windows clipboard
   history). If you copy a secret, delete that entry or clear the history.
+- Anything an app marks as concealed, transient or auto-generated
+  ([nspasteboard.org](http://nspasteboard.org) — the markers password managers
+  use) is **not recorded**. This depends on the source app setting the marker;
+  a password copied from a plain text field is indistinguishable from any
+  other text.
+- Log output never contains clipboard contents.
 
 ## Distribution and signing
 

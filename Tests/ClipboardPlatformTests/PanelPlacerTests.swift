@@ -143,4 +143,38 @@ struct PanelPlacerTests {
         #expect(origin.x == -1120)
         #expect(origin.y == -60)
     }
+
+    @Test("A region anchor centers the panel over the region")
+    func centeredInRegion() {
+        let screen = CGRect(x: 0, y: 0, width: 1_440, height: 900)
+        let region = CGRect(x: 200, y: 100, width: 1_000, height: 700)
+        let origin = PanelPlacer.origin(
+            panelSize: CGSize(width: 420, height: 532), anchor: .centeredIn(region), visibleFrame: screen
+        )
+        #expect(origin == CGPoint(x: 490, y: 184))
+    }
+
+    @Test("A window-sized focused element no longer pins the panel to a screen corner")
+    func largeRegionDoesNotLandInTheCorner() {
+        // The old behaviour: "below" a full-height element flipped above it
+        // and was clamped to the top-left of the screen.
+        let screen = CGRect(x: 0, y: 0, width: 1_440, height: 900)
+        let editor = CGRect(x: 0, y: 0, width: 1_440, height: 860)
+        let origin = PanelPlacer.origin(
+            panelSize: CGSize(width: 420, height: 532), anchor: .centeredIn(editor), visibleFrame: screen
+        )
+        #expect(origin.x > 400)
+        #expect(origin.y > 100)
+    }
+
+    @Test("A region partly off screen still keeps the panel fully visible")
+    func centeredInRegionIsClamped() {
+        let screen = CGRect(x: 0, y: 0, width: 1_440, height: 900)
+        let region = CGRect(x: 1_300, y: 700, width: 600, height: 600)
+        let origin = PanelPlacer.origin(
+            panelSize: CGSize(width: 420, height: 532), anchor: .centeredIn(region), visibleFrame: screen
+        )
+        #expect(origin == CGPoint(x: 1_020, y: 368))
+    }
 }
+

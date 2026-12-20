@@ -21,8 +21,19 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         shared = delegate
         application.delegate = delegate
         // Accessory: menu bar only, no Dock icon, no app menu.
-        application.setActivationPolicy(.accessory)
+        application.setActivationPolicy(launchActivationPolicy)
         application.run()
+    }
+
+    /// Always `.accessory`, except for a debug build started with
+    /// `-showsInDock YES`. UI-automation tools can only see and drive apps
+    /// that have a Dock icon, so this is how the dev copy is made reachable
+    /// for click-through testing. Never available in a release build.
+    private static var launchActivationPolicy: NSApplication.ActivationPolicy {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "showsInDock") { return .regular }
+        #endif
+        return .accessory
     }
 
     private let settings: AppSettings
@@ -47,6 +58,17 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
 
     private var cancellables: Set<AnyCancellable> = []
     private var appliedHotkeys: [HotkeySlot: KeyCombo] = [:]
+    /// The "Open at login" preference as of the last settings pass; `nil`
+    /// until the first one. See `LoginItemSync`.
+    private var syncedLaunchAtLogin: Bool?
+    /// True once every long-lived object exists; guards callbacks that can
+    /// arrive before launch finished or after it failed.
+    private var isReady = false
+
+    #if DEBUG
+    private var debugScenario: PasteStressScenario?
+    private var debugDeliveryObserver: ((PasteOutcome) -> Void)?
+    #endif
 
     override init() {
         self.settings = AppSettings()
@@ -65,24 +87,53 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             return
         }
 
+        installMainMenu()
         buildInterface()
         buildClipboardPipeline()
         observeSettings()
-        applySettings(initial: true)
+        applySettings()
         checkPermission()
         startUpdaterIfBundled()
+        isReady = true
+        openHistoryIfRequestedAtLaunch()
+        #if DEBUG
+        startDebugScenarioIfRequested()
+        #endif
 
-        AppLog.app.info("ClipboardX \(AppInfo.version) started with \(self.store.items.count) items")
+        AppLog.app.info("ClipboardX \(AppInfo.version, privacy: .public) started with \(self.store.items.count) items")
+    }
+
+    /// `open ClipboardX.app --args -showHistoryOnLaunch YES` opens the popup
+    /// straight away. A global hotkey cannot be pressed by UI automation that
+    /// drives a single app, so this is how scripted and agent-driven checks
+    /// reach the popup. Only ever read from launch arguments; never stored.
+    private func openHistoryIfRequestedAtLaunch() {
+        guard UserDefaults.standard.bool(forKey: "showHistoryOnLaunch") else { return }
+        DispatchQueue.main.async { [weak self] in self?.openHistory() }
     }
 
     private func startUpdaterIfBundled() {
         // Sparkle needs a real app bundle + feed URL from Info.plist.
-        guard AppInfo.isBundled else { return }
-        let updater = UpdateController()
+        guard AppInfo.isBundled, AppInfo.hasUpdateFeed else { return }
+        // An update relaunches the app; only do that while nothing is in use.
+        let updater = UpdateController(isIdle: { [weak self] in
+            guard let self else { return true }
+            return !self.panel.isVisible && !self.settingsWindow.isVisible
+        })
         self.updater = updater
         menuBar.onCheckForUpdates = { [weak updater] in
             updater?.checkForUpdates(nil)
         }
+        menuBar.canCheckForUpdates = true
+    }
+
+    /// Opening the app again while it runs (Finder, Spotlight, `open -a`) shows
+    /// Settings. With the menu bar icon hidden this is the only way back in.
+    public func applicationShouldHandleReopen(
+        _ sender: NSApplication, hasVisibleWindows flag: Bool
+    ) -> Bool {
+        if isReady { openSettings() }
+        return false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -107,8 +158,107 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
 
     // MARK: - Construction
 
+    /// An accessory app shows no menu bar, but AppKit still delivers ⌘X, ⌘C,
+    /// ⌘V, ⌘A and ⌘Z to text fields through the main menu's key equivalents.
+    /// Without an Edit menu those shortcuts are dead in the search field and
+    /// in Settings; ⌘W and ⌘M likewise need a Window menu.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        // AppKit treats the first item as the application menu.
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu()
+        mainMenu.addItem(appItem)
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        mainMenu.addItem(editItem)
+
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(
+            withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"
+        )
+        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+        windowItem.submenu = window
+        mainMenu.addItem(windowItem)
+
+        #if DEBUG
+        mainMenu.addItem(makeDebugMenuItem())
+        #endif
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    #if DEBUG
+    /// Entry points for UI automation, which can invoke an app's menu items
+    /// but cannot press a global hotkey or click a status item. Debug builds
+    /// only; each item runs exactly what the hotkey or status menu runs.
+    private func makeDebugMenuItem() -> NSMenuItem {
+        let menu = NSMenu(title: "Debug")
+        for (title, action) in [
+            ("Open History", #selector(debugOpenHistory)),
+            ("Paste Latest as Plain Text", #selector(debugPastePlainText)),
+            ("Open Settings", #selector(debugOpenSettings)),
+        ] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        let item = NSMenuItem(title: "Debug", action: nil, keyEquivalent: "")
+        item.submenu = menu
+        return item
+    }
+
+    @objc private func debugOpenHistory() { openHistory() }
+    @objc private func debugPastePlainText() { pasteMostRecentAsPlainText() }
+    @objc private func debugOpenSettings() { openSettings() }
+
+    /// `-debugScenario popup|plainHotkey` runs `PasteStressScenario` shortly
+    /// after launch. See `Scripts/paste-test.sh` for the other arguments.
+    private func startDebugScenarioIfRequested() {
+        let defaults = UserDefaults.standard
+        guard let mode = defaults.string(forKey: "debugScenario").flatMap(PasteStressScenario.Mode.init(rawValue:))
+        else { return }
+        if let route = defaults.string(forKey: "debugPasteRoute").flatMap(PasteKeystrokeRoute.init(rawValue:)) {
+            paster.route = route
+        }
+        let iterations = defaults.integer(forKey: "debugIterations")
+        let scenario = PasteStressScenario(
+            config: .init(
+                mode: mode,
+                iterations: iterations > 0 ? iterations : 20,
+                targetBundleID: defaults.string(forKey: "debugTargetBundle") ?? "com.apple.TextEdit",
+                route: paster.route.rawValue,
+                resultURL: paths.supportDirectory.appendingPathComponent("paste-stress.json")
+            ),
+            hooks: .init(
+                openHistory: { [weak self] in self?.openHistory() },
+                pastePlainText: { [weak self] in self?.pasteMostRecentAsPlainText() },
+                isPopupVisible: { [weak self] in self?.panel.isVisible ?? false },
+                dismissPopup: { [weak self] in self?.panel.dismiss(reason: .handingOff) },
+                popupWindowNumber: { [weak self] in self?.panel.windowNumber ?? 0 },
+                visibleTitles: { [weak self] in self?.panelModel.visibleItems.map(\.previewText) ?? [] },
+                capturedBundleID: { [weak self] in self?.tracker.capturedApp?.bundleIdentifier },
+                acknowledgePasteboardWrite: { [weak self] in self?.monitor.acknowledgeSelfWrite() }
+            )
+        )
+        debugScenario = scenario
+        debugDeliveryObserver = { [weak scenario] outcome in scenario?.deliveryFinished(outcome) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { scenario.start() }
+    }
+    #endif
+
     private func buildStorage() throws {
-        paths = try AppPaths.standard()
+        paths = try AppPaths.standard(directoryName: AppInfo.storageDirectoryName)
         let index = try FileHistoryIndexStore(url: paths.indexURL)
         let blobs = try FileBlobStore(directory: paths.blobsDirectory)
         store = HistoryStore(index: index, blobs: blobs, maxItems: settings.maxItems)
@@ -120,12 +270,23 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     }
 
     private func buildClipboardPipeline() {
-        paster = Paster(pasteboard: pasteboard, permission: permission, tracker: tracker)
+        var waiter: ActivationWaiter?
+        #if DEBUG
+        // `-debugSettleDelay 0.1` lets the paste test try other settle times.
+        let settleDelay = UserDefaults.standard.double(forKey: "debugSettleDelay")
+        if settleDelay > 0 {
+            waiter = ActivationWaiter(timing: .init(settleDelay: settleDelay))
+        }
+        #endif
+        paster = Paster(pasteboard: pasteboard, permission: permission, tracker: tracker, waiter: waiter)
         monitor = ClipboardMonitor(source: pasteboard) { [weak self] content in
             self?.record(content)
         }
         paster.onPasteboardWrite = { [weak self] in
             self?.monitor.acknowledgeSelfWrite()
+        }
+        paster.onPermissionMissing = { [weak self] in
+            self?.explainMissingPermissionIfNew()
         }
         monitor.start()
     }
@@ -140,17 +301,23 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         panel.onChooseEmoji = { [weak self] emoji in
             self?.deliverEmoji(emoji)
         }
-        panel.onDismiss = { [weak self] in
-            self?.tracker.reactivate()
-            self?.tracker.clear()
+        panel.onDismiss = { [weak self] reason in
+            self?.restoreFocus(after: reason)
         }
 
         menuBar = MenuBarController(store: store, settings: settings, permission: permission)
         menuBar.onOpenHistory = { [weak self] in self?.openHistory() }
         menuBar.onOpenSettings = { [weak self] in self?.openSettings() }
-        menuBar.onMenuWillOpen = { [weak self] in self?.tracker.capture() }
+        menuBar.onMenuWillOpen = { [weak self] in
+            guard let self else { return }
+            // While the popup is up we are the frontmost app, so capturing now
+            // would replace the real paste target with nothing.
+            if !self.panel.isVisible { self.tracker.capture() }
+        }
         menuBar.onChoose = { [weak self] item in
-            self?.deliver(item, plainTextOnly: false)
+            guard let self else { return }
+            self.panel.dismiss(reason: .handingOff)
+            self.deliver(item, plainTextOnly: false)
         }
         menuBar.onClearHistory = { [weak self] in self?.confirmClearHistory() }
         menuBar.onFixPermission = { [weak self] in self?.permission.presentExplanation() }
@@ -185,7 +352,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         // is deferred by one run-loop turn and then applied idempotently.
         settings.objectWillChange
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.applySettings(initial: false) }
+            .sink { [weak self] _ in self?.applySettings() }
             .store(in: &cancellables)
 
         permission.$isTrusted
@@ -201,14 +368,14 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
     }
 
-    private func applySettings(initial: Bool) {
+    private func applySettings() {
         store.maxItems = settings.maxItems
         pasteboard.capturesImages = settings.captureImages
         menuBar.setVisible(settings.showsMenuBarIcon)
         menuBar.refreshTooltip()
         applyAppearance()
         applyHotkeys()
-        applyLoginItem(initial: initial)
+        applyLoginItem()
         bridge.storageBytes = store.storageBytes
     }
 
@@ -227,18 +394,37 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
 
     private func applyHotkeys() {
         register(settings.openHistoryHotkey, for: .openHistory) { [weak self] in
-            self?.openHistory()
+            guard let self, !self.forwardToShortcutRecorder(.openHistory) else { return }
+            self.openHistory()
         }
 
         if settings.isPastePlainTextEnabled {
             register(settings.pastePlainTextHotkey, for: .pastePlainText) { [weak self] in
-                self?.pasteMostRecentAsPlainText()
+                guard let self, !self.forwardToShortcutRecorder(.pastePlainText) else { return }
+                self.pasteMostRecentAsPlainText()
             }
-        } else if appliedHotkeys[.pastePlainText] != nil {
-            hotkeys.unregister(.pastePlainText)
-            appliedHotkeys[.pastePlainText] = nil
+        } else {
+            if appliedHotkeys[.pastePlainText] != nil {
+                hotkeys.unregister(.pastePlainText)
+                appliedHotkeys[.pastePlainText] = nil
+            }
+            // Also when it never registered: a disabled shortcut has no error.
             bridge.setError(nil, for: .pastePlainText)
         }
+    }
+
+    /// A registered hotkey never reaches the key window: the system routes it
+    /// here instead. When the user is recording a shortcut in Settings, the
+    /// press is meant for the recorder, so it gets the combination and the
+    /// hotkey's own action is skipped. Decided from live state on every press,
+    /// so nothing can be left "suspended".
+    private func forwardToShortcutRecorder(_ slot: HotkeySlot) -> Bool {
+        guard let recorder = NSApp.keyWindow?.firstResponder as? ShortcutRecorderView,
+              recorder.isRecording,
+              let combo = appliedHotkeys[slot]
+        else { return false }
+        recorder.record(combo)
+        return true
     }
 
     private func register(
@@ -251,35 +437,53 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
         case .success:
             appliedHotkeys[slot] = combo
             bridge.setError(nil, for: slot)
-            AppLog.hotkeys.info("Registered \(combo.displayString) for \(slot.rawValue)")
+            AppLog.hotkeys.info("Registered \(combo.displayString, privacy: .public) for \(slot.rawValue, privacy: .public)")
         case .failure(let error):
             appliedHotkeys[slot] = nil
             bridge.setError(error.localizedDescription, for: slot)
-            AppLog.hotkeys.error("Could not register \(combo.displayString): \(error.localizedDescription)")
+            AppLog.hotkeys.error("Could not register \(combo.displayString, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
     // MARK: - Login item
 
-    private func applyLoginItem(initial: Bool) {
+    private func applyLoginItem() {
         bridge.isLoginItemAvailable = loginItems.isAvailable
         guard loginItems.isAvailable else {
             bridge.loginItemStatus = loginItems.statusDescription
             return
         }
-        if initial {
-            // Trust the system's record over ours in case the user changed it in
-            // System Settings while the app was closed.
-            settings.launchAtLogin = loginItems.isEnabled
-        } else if settings.launchAtLogin != loginItems.isEnabled {
+
+        if syncedLaunchAtLogin == nil {
+            // Once per launch: heal a double registration left by an older
+            // version, which fell back to a LaunchAgent too eagerly.
+            loginItems.removeRedundantAgent()
+        }
+
+        switch LoginItemSync.action(
+            desired: settings.launchAtLogin,
+            lastSynced: syncedLaunchAtLogin,
+            systemEnabled: loginItems.isEnabled
+        ) {
+        case .none:
+            break
+        case .adoptSystemState(let enabled):
+            // Changed in System Settings (or before launch): show what is true.
+            settings.launchAtLogin = enabled
+            bridge.loginItemError = nil
+        case .apply(let enabled):
             do {
-                try loginItems.setEnabled(settings.launchAtLogin)
+                try loginItems.setEnabled(enabled)
                 bridge.loginItemError = nil
             } catch {
                 bridge.loginItemError = error.localizedDescription
-                AppLog.app.error("Login item change failed: \(error.localizedDescription)")
+                AppLog.app.error("Login item change failed: \(error.localizedDescription, privacy: .public)")
+                // Put the toggle back rather than leave it claiming a state the
+                // system refused, which would also retry on every settings pass.
+                settings.launchAtLogin = loginItems.isEnabled
             }
         }
+        syncedLaunchAtLogin = settings.launchAtLogin
         bridge.loginItemStatus = loginItems.statusDescription
     }
 
@@ -288,7 +492,7 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
     private func record(_ content: ClipboardContent) {
         guard settings.captureImages || content.kind != .image else { return }
         guard let item = store.insert(content) else { return }
-        AppLog.clipboard.debug("Recorded \(item.kind.rawValue) item, \(item.byteCount) bytes")
+        AppLog.clipboard.debug("Recorded \(item.kind.rawValue, privacy: .public) item, \(item.byteCount) bytes")
     }
 
     private func openHistory() {
@@ -300,10 +504,18 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             return
         }
         tracker.capture()
-        let location = caretLocator.locate(
-            processIdentifier: tracker.capturedApp?.processIdentifier
+        // Everything between the shortcut and `show` is time in which the
+        // user's next keys still go to the other app, so it is measured.
+        let clock = ContinuousClock()
+        var location = CaretLocation.unavailable
+        let elapsed = clock.measure {
+            location = caretLocator.locate(processIdentifier: tracker.capturedApp?.processIdentifier)
+        }
+        let milliseconds = Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+            + Int(elapsed.components.seconds) * 1_000
+        AppLog.panel.info(
+            "Opening at \(String(describing: location), privacy: .public), located in \(milliseconds) ms"
         )
-        AppLog.panel.debug("Opening at \(String(describing: location))")
         panel.show(anchor: location.anchor)
     }
 
@@ -318,23 +530,33 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
             content,
             plainTextOnly: plainTextOnly,
             autoPaste: settings.autoPaste
-        ) { [weak self] pasted in
-            AppLog.clipboard.debug("Delivered item, synthesized paste: \(pasted)")
-            self?.tracker.clear()
+        ) { [weak self] outcome in
+            self?.deliveryFinished(outcome, what: "item")
         }
     }
 
     private func deliverEmoji(_ emoji: String) {
-        paster.deliverText(emoji, autoPaste: settings.autoPaste) { [weak self] pasted in
-            AppLog.clipboard.debug("Delivered emoji, synthesized paste: \(pasted)")
-            self?.tracker.clear()
+        paster.deliverText(emoji, autoPaste: settings.autoPaste) { [weak self] outcome in
+            self?.deliveryFinished(outcome, what: "emoji")
         }
+    }
+
+    /// Logs how a delivery ended — never what was delivered — and forgets the
+    /// paste target.
+    private func deliveryFinished(_ outcome: PasteOutcome, what: String) {
+        AppLog.clipboard.info(
+            "Delivered \(what, privacy: .public): \(String(describing: outcome), privacy: .public)"
+        )
+        tracker.clear()
+        #if DEBUG
+        debugDeliveryObserver?(outcome)
+        #endif
     }
 
     private func pasteMostRecentAsPlainText() {
         if panel.isVisible {
             // Keep the target captured when the panel opened; we are frontmost now.
-            panel.dismiss(reactivate: false)
+            panel.dismiss(reason: .handingOff)
         } else {
             tracker.capture()
         }
@@ -351,7 +573,50 @@ public final class ClipboardXApp: NSObject, NSApplicationDelegate {
 
     private func openSettings() {
         bridge.storageBytes = store.storageBytes
+        // Pick up a login item switched on or off in System Settings meanwhile.
+        applyLoginItem()
         settingsWindow.show()
+    }
+
+    // MARK: - Focus
+
+    /// Hands keyboard focus back after the popup closes, unless the user has
+    /// already taken it somewhere else. See `PanelFocusPolicy`.
+    private func restoreFocus(after reason: PanelDismissReason) {
+        switch PanelFocusPolicy.action(for: reason) {
+        case .reactivateNow:
+            tracker.reactivate()
+            tracker.clear()
+        case .leaveFocusAlone:
+            tracker.clear()
+        case .reactivateIfStillActive:
+            // A click in another app activates it without our help. Only when
+            // the click landed on something that takes no focus (the menu bar,
+            // the Dock) are we left active with nothing to show.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, !self.panel.isVisible else { return }
+                if NSApp.isActive, NSApp.keyWindow == nil {
+                    self.tracker.reactivate()
+                }
+                self.tracker.clear()
+            }
+        }
+    }
+
+    /// Auto-paste was asked for without an Accessibility grant. Explain once —
+    /// sharing the launch prompt's "already told" flag — instead of putting up
+    /// a modal alert on every paste.
+    private func explainMissingPermissionIfNew() {
+        guard !settings.dismissedAccessibilityPrompt else { return }
+        settings.dismissedAccessibilityPrompt = true
+        // After the current delivery has finished unwinding.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.permission.refresh()
+            guard !self.permission.isTrusted else { return }
+            NSApp.activate()
+            _ = self.permission.presentExplanation()
+        }
     }
 
     private func confirmClearHistory() {
