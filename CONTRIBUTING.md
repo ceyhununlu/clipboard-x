@@ -51,10 +51,13 @@ feature branches, pull requests into `main`, and releases driven by
 
 6. After merge, **Release Please** opens or updates a **Release PR** on `main`
    (for example `chore(main): release 1.1.0`). **Merge that Release PR** to
-   cut a `v*` tag. CI then builds the universal DMG + zip and attaches them to
-   the GitHub Release.
+   cut a `v*` tag. The Release Please workflow then starts the CI workflow for
+   that tag, which builds the universal DMG + zip, signs and notarizes them,
+   and attaches them and the update feed to the GitHub Release.
 
-You do **not** tag releases manually.
+You do **not** tag releases manually. If a release ends up with no files (its
+build failed), the next push to `main` retries it; you can also run the **CI**
+workflow by hand from the Actions tab and give it the tag.
 
 ## Running a development copy
 
