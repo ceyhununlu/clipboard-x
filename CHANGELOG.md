@@ -7,6 +7,21 @@ from [Conventional Commits](https://www.conventionalcommits.org/) on `main`. Whe
 due, Release Please opens a **Release PR**; merging it creates the `v*` tag and CI publishes
 the macOS DMG and zip.
 
+## [1.2.1](https://github.com/ceyhununlu/clipboard-x/compare/v1.2.0...v1.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* "paste as plain text" pastes what is on the clipboard instead of the newest history row ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* a copy made just before the popup opens or a paste is no longer skipped and lost ([#36](https://github.com/ceyhununlu/clipboard-x/issues/36)) ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* keep "Disk used" in Settings current while the history changes ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* keep the highlighted row in view when switching back from the Emoji tab ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* keep the newest copy when pinned items fill the history ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* keep the payloads of a history file that had to be set aside, and say so in Settings ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* refresh the age shown on history rows every time the popup opens ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* return keyboard focus to the previous app after Settings or an alert closes ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+* swapping the two global shortcuts no longer leaves one of them unregistered ([d10345c](https://github.com/ceyhununlu/clipboard-x/commit/d10345c28a1ea5bb9f3edf959736c05b1d0dd7de))
+
 ## [1.2.0](https://github.com/ceyhununlu/clipboard-x/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 
