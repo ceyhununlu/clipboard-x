@@ -139,3 +139,17 @@ Public Releases are **Developer ID signed + notarized** and publish a Sparkle
 Required secrets: `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, plus either
 App Store Connect API (`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY`)
 or Apple ID notarization (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`).
+
+### When the release build fails at "Notarize DMG"
+
+The reason is shown as an error on the run's summary page. The common one is
+not a problem with the certificate or the secrets:
+
+> HTTP status code: 403. A required agreement is missing or has expired.
+
+Apple has published a new agreement that the account holder has to accept at
+[developer.apple.com/account](https://developer.apple.com/account) (and, for
+paid apps, in App Store Connect › Business). Accept it, wait a few minutes,
+then retry the release as described under
+[Workflow](#workflow): the next push to `main` does it, or run the **CI**
+workflow by hand with the tag.
