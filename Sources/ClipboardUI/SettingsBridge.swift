@@ -21,6 +21,25 @@ final class SettingsBridge: ObservableObject {
     var resetSettings: () -> Void = {}
     var quit: () -> Void = {}
 
+    private var storageObservation: AnyCancellable?
+
+    /// Keeps `storageBytes` in step with `store`, so "Disk used" does not sit
+    /// at an old figure while Settings stays open and the history changes.
+    func follow(_ store: HistoryStore) {
+        storageBytes = store.storageBytes
+        storageObservation = store.$items
+            .dropFirst()
+            .sink { [weak self, weak store] _ in
+                // Published before the change is complete: the new list lands
+                // after this call, and payloads are pruned after that. Measure
+                // on the next turn of the run loop.
+                Task { @MainActor in
+                    guard let self, let store else { return }
+                    self.storageBytes = store.storageBytes
+                }
+            }
+    }
+
     func error(for slot: HotkeySlot) -> String? {
         hotkeyErrors[slot]
     }

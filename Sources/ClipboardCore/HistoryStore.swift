@@ -14,6 +14,9 @@ public final class HistoryStore: ObservableObject {
     @Published public private(set) var items: [ClipboardItem] = []
     /// Set when persistence fails; surfaced in Settings → Storage.
     @Published public private(set) var lastError: String?
+    /// Set when `load()` found a history file it could not use. That file and
+    /// its payloads were set aside and the history started empty.
+    @Published public private(set) var loadIssue: HistoryLoadIssue?
 
     private let index: HistoryIndexStoring
     private let blobs: BlobStoring
@@ -56,6 +59,7 @@ public final class HistoryStore: ObservableObject {
                 item.searchText = SearchFolding.fold(item.searchText)
                 return item
             }
+            loadIssue = index.lastLoadIssue
         } catch {
             items = []
             report(error, while: "loading history")
@@ -244,12 +248,17 @@ public final class HistoryStore: ObservableObject {
 
     /// Evicts the oldest unpinned items until within capacity. Returns whether
     /// anything was removed.
+    ///
+    /// The newest item is never the victim: it is what the user just copied,
+    /// and when pinned items alone fill the history it would otherwise be
+    /// dropped the moment it arrived. The list then runs one over capacity
+    /// until the next copy takes that item's place.
     @discardableResult
     private func trim() -> Bool {
         guard items.count > capacity else { return false }
         var removedAny = false
         while items.count > capacity,
-              let victim = items.lastIndex(where: { !$0.isPinned }) {
+              let victim = items.lastIndex(where: { !$0.isPinned }), victim > 0 {
             items.remove(at: victim)
             removedAny = true
         }

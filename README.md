@@ -28,7 +28,7 @@ menu bar). You do not need to download from GitHub again for new versions.
 | Shortcut | Action |
 | --- | --- |
 | `⇧⌘V` | Open clipboard history |
-| `⌥⌘V` | Paste the latest item as plain text |
+| `⌥⌘V` | Paste what is on the clipboard as plain text (formatting removed) |
 | `↑` / `↓` | Move through the list |
 | `←` / `→` | Move the search caret |
 | `Return` | Paste the selected item |

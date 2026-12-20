@@ -3,12 +3,17 @@ import SwiftUI
 
 /// Owns the single settings window, creating it on first use.
 @MainActor
-final class SettingsWindowController {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    /// Called once the window has closed, however that happened (the close
+    /// button, ⌘W), so the app can decide where keyboard focus goes next.
+    var onClose: (() -> Void)?
+
     private let makeContent: () -> AnyView
     private var window: NSWindow?
 
     init<Content: View>(content: @escaping () -> Content) {
         self.makeContent = { AnyView(content()) }
+        super.init()
     }
 
     func show() {
@@ -42,6 +47,13 @@ final class SettingsWindowController {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: makeContent())
         window.setContentSize(CGSize(width: 520, height: 400))
+        window.delegate = self
         return window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // The window still counts as visible at this point; report the close
+        // once it has actually gone.
+        DispatchQueue.main.async { [weak self] in self?.onClose?() }
     }
 }

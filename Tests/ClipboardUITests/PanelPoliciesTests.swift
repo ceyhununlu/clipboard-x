@@ -26,6 +26,25 @@ struct PanelFocusPolicyTests {
     }
 }
 
+@Suite("WindowFocusPolicy")
+struct WindowFocusPolicyTests {
+    @Test("closing our last window while we are the active app hands focus back")
+    func lastWindowClosedReturnsFocus() {
+        #expect(WindowFocusPolicy.shouldReturnFocus(appIsActive: true, hasOtherVisibleWindow: false))
+    }
+
+    @Test("focus stays with us while another of our windows is still showing")
+    func otherWindowKeepsFocus() {
+        #expect(!WindowFocusPolicy.shouldReturnFocus(appIsActive: true, hasOtherVisibleWindow: true))
+    }
+
+    @Test("a user who already moved to another app is not pulled out of it")
+    func inactiveAppLeavesFocusAlone() {
+        #expect(!WindowFocusPolicy.shouldReturnFocus(appIsActive: false, hasOtherVisibleWindow: false))
+        #expect(!WindowFocusPolicy.shouldReturnFocus(appIsActive: false, hasOtherVisibleWindow: true))
+    }
+}
+
 @Suite("LoginItemSync")
 struct LoginItemSyncTests {
     @Test("at launch the system's state wins over a stale preference")

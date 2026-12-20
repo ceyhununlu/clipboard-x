@@ -106,8 +106,13 @@ final class PasteStressScenario {
 
         switch config.mode {
         case .plainHotkey:
-            let expected = hooks.visibleTitles().first ?? ""
-            begin(index: index, row: 0, expected: expected)
+            // The shortcut pastes what is on the clipboard, so each step first
+            // copies its token the way an app would: with formatting to strip.
+            let titles = hooks.visibleTitles()
+            let row = titles.isEmpty ? 0 : index % min(Self.rows, titles.count)
+            let expected = titles.indices.contains(row) ? titles[row] : ""
+            Self.copyStyled(expected)
+            begin(index: index, row: row, expected: expected)
             hooks.pastePlainText()
 
         case .popup:
@@ -223,6 +228,17 @@ final class PasteStressScenario {
         return regex.matches(in: text, range: range).compactMap {
             Range($0.range, in: text).map { String(text[$0]) }
         }
+    }
+
+    /// Puts `text` on the clipboard as rich text plus its plain form.
+    private static func copyStyled(_ text: String) {
+        let styled = NSAttributedString(string: text, attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if let rtf = styled.rtf(from: NSRange(location: 0, length: styled.length), documentAttributes: [:]) {
+            pasteboard.setData(rtf, forType: .rtf)
+        }
+        pasteboard.setString(text, forType: .string)
     }
 
     private static func snapshotPasteboard() -> [[NSPasteboard.PasteboardType: Data]] {

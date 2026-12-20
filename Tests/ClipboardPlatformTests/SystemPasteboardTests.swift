@@ -199,6 +199,65 @@ struct SystemPasteboardTests {
         #expect(board.subject.readContent()?.kind == .image)
     }
 
+    // MARK: - Plain-text rewrite of what is already there
+
+    @Test("Rewriting as plain text keeps the words and drops the formatting")
+    func rewriteDropsFormatting() throws {
+        let board = Board()
+        defer { board.release() }
+        board.native.clearContents()
+        board.native.setData(try makeRTF("Styled words"), forType: .rtf)
+        board.native.setString("Styled words", forType: .string)
+
+        #expect(board.subject.rewriteAsPlainText() == .rewritten)
+
+        #expect(board.native.data(forType: .rtf) == nil)
+        #expect(board.native.string(forType: .string) == "Styled words")
+        #expect(board.subject.readContent() == .text("Styled words"))
+    }
+
+    @Test("Rewriting keeps a 'do not record' marker, so a secret stays unrecorded")
+    func rewriteKeepsPrivacyMarker() {
+        let board = Board()
+        defer { board.release() }
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        board.native.clearContents()
+        board.native.setString("hunter2", forType: .string)
+        board.native.setString("", forType: concealed)
+
+        #expect(board.subject.rewriteAsPlainText() == .rewritten)
+
+        #expect(board.native.string(forType: .string) == "hunter2")
+        #expect(board.native.types?.contains(concealed) == true)
+        #expect(board.subject.readContent() == nil)
+    }
+
+    @Test("Rewriting leaves an image-only pasteboard exactly as it is")
+    func rewriteLeavesImageAlone() throws {
+        let board = Board()
+        defer { board.release() }
+        let png = try makePNG(width: 4, height: 4)
+        board.native.clearContents()
+        board.native.setData(png, forType: .png)
+        let before = board.native.changeCount
+
+        #expect(board.subject.rewriteAsPlainText() == .unchanged)
+
+        #expect(board.native.changeCount == before)
+        #expect(board.native.data(forType: .png) == png)
+    }
+
+    @Test("Rewriting reports an empty pasteboard and does not touch it")
+    func rewriteReportsEmpty() {
+        let board = Board()
+        defer { board.release() }
+        let before = board.native.changeCount
+
+        #expect(board.subject.rewriteAsPlainText() == .empty)
+
+        #expect(board.native.changeCount == before)
+    }
+
     @Test("changeCount advances on every write")
     func changeCountAdvances() {
         let board = Board()

@@ -135,6 +135,45 @@ public final class SystemPasteboard: @preconcurrency PasteboardSource {
         }
     }
 
+    /// What `rewriteAsPlainText()` found on the pasteboard.
+    public enum PlainTextRewrite: Equatable, Sendable {
+        /// Text was there; the pasteboard now holds only its plain form.
+        case rewritten
+        /// Something without text is there (an image, say); nothing was changed.
+        case unchanged
+        /// The pasteboard holds nothing at all.
+        case empty
+    }
+
+    /// Reduces whatever is on the pasteboard *now* to plain text, in place.
+    ///
+    /// This is what "paste as plain text" acts on. Going by the pasteboard
+    /// rather than by the newest history row matters whenever the two differ:
+    /// after an older row was picked from the popup, after a copy that is
+    /// deliberately not recorded (a password manager's), or in the instant
+    /// before the monitor has seen a copy.
+    ///
+    /// A "do not record" marker on the original survives the rewrite, so a
+    /// secret does not become recordable to other clipboard tools just because
+    /// its formatting was stripped.
+    @discardableResult
+    public func rewriteAsPlainText() -> PlainTextRewrite {
+        let types = pasteboard.types ?? []
+        guard !types.isEmpty else { return .empty }
+        guard let string = pasteboard.string(forType: .string), isMeaningful(string) else {
+            return .unchanged
+        }
+        let markers = types.filter(Self.privateMarkerTypes.contains).map { type in
+            (type, pasteboard.data(forType: type) ?? Data())
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
+        for (type, data) in markers {
+            pasteboard.setData(data, forType: type)
+        }
+        return .rewritten
+    }
+
     /// Replaces the pasteboard with the plain-text projection of this content,
     /// which is how "paste without formatting" is implemented.
     ///

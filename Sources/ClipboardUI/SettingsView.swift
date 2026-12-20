@@ -206,6 +206,17 @@ private struct StorageSettingsTab: View {
 
     var body: some View {
         Form {
+            // First, so it is seen without scrolling: it explains an empty list.
+            if let issue = store.loadIssue {
+                Section {
+                    Text(Self.explanation(for: issue))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Previous history set aside")
+                }
+            }
+
             Section {
                 LabeledContent("Items stored", value: "\(store.items.count) of \(settings.maxItems)")
                 LabeledContent("Pinned", value: "\(store.pinnedCount)")
@@ -243,6 +254,19 @@ private struct StorageSettingsTab: View {
         }
         .formStyle(.grouped)
         .onAppear(perform: bridge.refreshStorage)
+    }
+
+    /// Without this an emptied history would be unexplained: the file is set
+    /// aside at launch, long before anyone looks here.
+    static func explanation(for issue: HistoryLoadIssue) -> String {
+        let reason = switch issue {
+        case .unreadable:
+            "The history file could not be read"
+        case .newerVersion:
+            "The history file was saved by a newer version of ClipboardX"
+        }
+        return "\(reason), so a new history was started. The old file and its contents "
+            + "are kept next to it as “history.json.corrupt” and “blobs.corrupt”: use Show in Finder to find them."
     }
 }
 

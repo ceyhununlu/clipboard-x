@@ -113,6 +113,70 @@ struct GlobalHotkeyManagerTests {
         }
     }
 
+    // MARK: - Applying a whole set
+
+    @Test("Applying a set registers every slot and reports no failures")
+    func applyRegistersAll() {
+        let manager = GlobalHotkeyManager()
+        defer { manager.unregisterAll() }
+        let open = unusualCombo(Self.f13)
+        let plain = unusualCombo(Self.f14)
+
+        let failures = manager.apply([.openHistory: open, .pastePlainText: plain]) { _ in }
+
+        #expect(failures.isEmpty)
+        #expect(manager.registeredCombos == [.openHistory: open, .pastePlainText: plain])
+    }
+
+    @Test("Swapping two shortcuts one after the other leaves both actions with a shortcut")
+    func swapInTwoStepsEndsRegistered() {
+        let manager = GlobalHotkeyManager()
+        defer { manager.unregisterAll() }
+        let first = unusualCombo(Self.f13)
+        let second = unusualCombo(Self.f14)
+        #expect(manager.apply([.openHistory: first, .pastePlainText: second]) { _ in }.isEmpty)
+
+        // Step one, as the recorder does it: "open" takes the combination
+        // "paste" still holds. That collides and "open" is left without one.
+        manager.apply([.openHistory: second, .pastePlainText: second]) { _ in }
+        #expect(manager.registeredCombos[.pastePlainText] == second)
+
+        // Step two: "paste" moves to the freed combination. Nothing collides
+        // any more, so "open" must get what it asked for without being touched.
+        let failures = manager.apply([.openHistory: second, .pastePlainText: first]) { _ in }
+
+        #expect(failures.isEmpty)
+        #expect(manager.registeredCombos == [.openHistory: second, .pastePlainText: first])
+    }
+
+    @Test("A slot left out of the set is released; the other keeps its registration")
+    func applyReleasesOmittedSlot() {
+        let manager = GlobalHotkeyManager()
+        defer { manager.unregisterAll() }
+        let open = unusualCombo(Self.f13)
+        #expect(manager.apply([.openHistory: open, .pastePlainText: unusualCombo(Self.f14)]) { _ in }.isEmpty)
+
+        let failures = manager.apply([.openHistory: open]) { _ in }
+
+        #expect(failures.isEmpty)
+        #expect(manager.registeredCombos == [.openHistory: open])
+    }
+
+    @Test("Applying an unusable combo reports it and keeps the working shortcut")
+    func applyKeepsWorkingShortcutOnInvalidCombo() {
+        let manager = GlobalHotkeyManager()
+        defer { manager.unregisterAll() }
+        let working = unusualCombo(Self.f13)
+        #expect(manager.apply([.openHistory: working]) { _ in }.isEmpty)
+
+        let failures = manager.apply(
+            [.openHistory: KeyCombo(keyCode: Self.f14, modifiers: [.shift])]
+        ) { _ in }
+
+        #expect(failures[.openHistory] == .invalidCombo)
+        #expect(manager.registeredCombos[.openHistory] == working)
+    }
+
     @Test("Unregistering one slot leaves the other alone")
     func unregisterSingleSlot() {
         let manager = GlobalHotkeyManager()

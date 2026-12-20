@@ -97,6 +97,37 @@ public final class GlobalHotkeyManager {
         return .success(())
     }
 
+    /// Makes the registered shortcuts match `desired` and reports the slots
+    /// that could not get theirs. A slot missing from `desired` is released; a
+    /// slot already holding its shortcut is left untouched.
+    ///
+    /// Every slot whose shortcut changes is released before anything is
+    /// claimed. Claiming slot by slot instead lets a slot's *previous*
+    /// shortcut block the other one: moving a combination from one action to
+    /// the other, or swapping the two, then leaves an action without a
+    /// shortcut although nothing collides any more.
+    ///
+    /// An unusable combo is refused without releasing what the slot holds,
+    /// like `register(_:for:handler:)`.
+    @discardableResult
+    public func apply(
+        _ desired: [HotkeySlot: KeyCombo], handler: @escaping @MainActor (HotkeySlot) -> Void
+    ) -> [HotkeySlot: HotkeyError] {
+        for slot in HotkeySlot.allCases where registeredCombos[slot] != desired[slot] {
+            if let combo = desired[slot], !combo.isValid { continue }
+            unregister(slot)
+        }
+
+        var failures: [HotkeySlot: HotkeyError] = [:]
+        for slot in HotkeySlot.allCases {
+            guard let combo = desired[slot], registeredCombos[slot] != combo else { continue }
+            if case .failure(let error) = register(combo, for: slot, handler: { handler(slot) }) {
+                failures[slot] = error
+            }
+        }
+        return failures
+    }
+
     public func unregister(_ slot: HotkeySlot) {
         let identifier = Self.identifier(for: slot)
         if let reference = hotKeys.removeValue(forKey: identifier) {

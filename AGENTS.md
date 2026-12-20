@@ -104,7 +104,9 @@ Do not read the whole file; the logic begins at `// MARK: - Flags`.
   old files decode with it missing. A required field, or a change in what an
   existing field means, needs a migration and a bump of
   `HistoryIndex.currentSchemaVersion`; a file from a newer version is
-  quarantined (`history.json.corrupt`), not overwritten.
+  quarantined (`history.json.corrupt`), not overwritten, and the payloads it
+  names move with it (`blobs.corrupt`) so garbage collection cannot delete
+  them.
 - **A popup shortcut is documented wherever users look for it:** always in
   Settings › Shortcuts (`SettingsView`) and the `README.md` table; in the popup
   footer (`HistoryListView`) only when it earns one of the few slots there
