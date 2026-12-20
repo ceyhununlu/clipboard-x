@@ -110,7 +110,17 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: Scripts/ci-notarize.sh "build/ClipboardX-${{ steps.version.outputs.version }}-macos-universal.dmg"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/notarize.log"
+          if ! Scripts/ci-notarize.sh "build/ClipboardX-${{ steps.version.outputs.version }}-macos-universal.dmg" 2>&1 | tee "$log"; then
+            # Say why on the run's summary page: a release that silently has no
+            # files is hard to notice, and the usual causes (an Apple agreement
+            # to accept, an expired credential) are fixed outside this repo.
+            reason="$(grep -iE 'error|invalid|agreement|credential|unauthori|forbidden|status|expired|missing' "$log" | tail -n 8 | tr '\n' ' ' | cut -c1-900)"
+            echo "::error title=Notarization failed::${reason:-no recognisable error text; see the step log}"
+            exit 1
+          fi
 
       - name: Generate Sparkle appcast
         if: env.RELEASE_TAG != ''
