@@ -7,6 +7,31 @@ from [Conventional Commits](https://www.conventionalcommits.org/) on `main`. Whe
 due, Release Please opens a **Release PR**; merging it creates the `v*` tag and CI publishes
 the macOS DMG and zip.
 
+## [1.2.0](https://github.com/ceyhununlu/clipboard-x/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+
+### Features
+
+* ask before clearing everything, and show Settings when the app is opened again ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* complete the emoji flag list and find flags by country name ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* install downloaded updates automatically while the app is idle ([#32](https://github.com/ceyhununlu/clipboard-x/issues/32)) ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* skip clipboard content that password managers mark as concealed ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+
+
+### Bug Fixes
+
+* "Open at login" could stay on behind the toggle or override System Settings ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* ⌘C, ⌘V and ⌘A did nothing in the search field and in Settings ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* build the universal app on Xcode 27 and refuse to publish a build number Sparkle would ignore ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* closing the popup by clicking another app pulled focus back to the previous one ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* emoji tab arrow keys only reached the first column ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* keys typed right after the shortcut could reach the app underneath when it was slow to answer ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* no modal Accessibility alert on every paste ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* popup landed in a screen corner in terminals and Electron apps ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* reliable single-shot auto-paste; bump Sparkle to 2.10.0 ([#29](https://github.com/ceyhununlu/clipboard-x/issues/29)) ([9a46d1d](https://github.com/ceyhununlu/clipboard-x/commit/9a46d1d2cb536250a7379d0f62789e039323eef3))
+* rows under a minute old showed "0m", and a re-copy kept stale formatting ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+* search missed "İstanbul" for "istanbul"; it now ignores case and accents ([738f76e](https://github.com/ceyhununlu/clipboard-x/commit/738f76e222ac50c1f409fa95ad76949129795f14))
+
 ## [1.1.0](https://github.com/ceyhununlu/clipboard-x/compare/v1.0.3...v1.1.0) (2026-07-31)
 
 
